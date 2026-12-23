@@ -14,6 +14,7 @@ pub trait Partner {
     fn keyboard_restarts(&mut self);
     fn top(&self) -> u64;
     fn by_radio(&self) -> bool { false }
+    fn in_real_time(&self) -> bool { false }
 }
 
 #[derive(Default)]

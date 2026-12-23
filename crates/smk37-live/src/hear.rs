@@ -62,6 +62,16 @@ fn bands(from: &[f32]) -> Vec<f32> {
 fn mono(from: &[i16]) -> Vec<f32> { from.chunks_exact(2).map(|s| (s[0] as f32 + s[1] as f32) / 65536.0).collect() }
 
 impl Sound {
+    pub fn to_bytes(&self) -> Vec<u8> { [&self.0, &self.1].iter().flat_map(|part| (part.len() as u32).to_le_bytes().into_iter().chain(part.iter().flat_map(|v| v.to_le_bytes()))).collect() }
+    pub fn from_bytes(from: &mut &[u8]) -> Option<Sound> {
+        let mut part = || {
+            let (count, rest) = from.split_first_chunk::<4>()?;
+            let (values, rest) = rest.split_at_checked(4 * u32::from_le_bytes(*count) as usize)?;
+            *from = rest;
+            Some(values.chunks_exact(4).map(|v| f32::from_le_bytes([v[0], v[1], v[2], v[3]])).collect::<Vec<_>>())
+        };
+        Some(Sound(part()?, part()?))
+    }
     fn rang_before(&self) -> bool { self.1.len() == HEARD_BEFORE && !Sound(self.1.clone(), vec![]).silent() }
     pub fn stereo(from: &[i16]) -> Sound { Sound(mono(from), vec![]) }
     pub fn after(before: &[i16], from: &[i16]) -> Sound { Sound(mono(from), mono(&before[before.len().saturating_sub(2 * HEARD_BEFORE)..])) }

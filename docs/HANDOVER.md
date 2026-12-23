@@ -9,6 +9,7 @@ How true each part is: [ACCURACY.md](ACCURACY.md).
 - `play` and `run` were first tried on 2026-12-23 with run 51343717054 of our firmware, the SMK-420 (AnEntrypoint/SMK-420, checkout /data/workspace/smk37-instrument): real time with 28 % to spare on the shared workstation; its cases still fail, since that build has little of the control map.
 
 ## Pieces
+- `run` keeps what it learns about a build (drums, pitch) in ~/.cache/smk37/known, by tool and build, and plays each case in a copy of the process forked after the start (`apart.rs`); not with `--check`, a real MC-420, cold cases or preset faders. Results were the same line by line, with 40 % less time.
 - Radio at register level and the MC-420's end of it: `fm1-soc/src/radio.rs`, `central.rs`. Off until `Soc::radio_on`.
 - Contacts, noise, end points, flash times: `Soc::make_real`. Off until asked for.
 - Jack bytes with their moments: `periph.jack_out`.

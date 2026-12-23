@@ -88,6 +88,7 @@ impl RealPartner {
 
 impl Partner for RealPartner {
     fn by_radio(&self) -> bool { true }
+    fn in_real_time(&self) -> bool { true }
     fn join(&mut self) { self.on = true; }
     fn keyboard_restarts(&mut self) { self.pace = None; self.behind_when_told = [0.0; LOOPS]; self.unpacker = Unpacker::default(); }
     fn top(&self) -> u64 { self.top }

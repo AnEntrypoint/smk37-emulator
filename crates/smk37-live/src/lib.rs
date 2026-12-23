@@ -1,3 +1,4 @@
+pub mod apart;
 pub mod boot;
 pub mod bridge;
 pub mod builds;

@@ -8,10 +8,12 @@ use fm1_core::Bus;
 use fm1_soc::{smk, Action};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+const KNOWN_KEPT: usize = 12;
 const LINES: u32 = 6;
 const LINE: u32 = 32;
 const DIAL: u32 = 26;
@@ -519,11 +521,14 @@ impl<'a> Player<'a> {
         self.check(line, right, format!("between {least} and {most}, {mean:.0} on average, before {before:?}, peaks at {peaks:.0?}"));
     }
 
-    fn play(&mut self, case: &Case, setup: &str) {
+    fn begin(&mut self, case: &Case, setup: &str) {
         for line in &case.lines { if let Some(rest) = line.strip_prefix("preset ") { let w = words(rest); self.k.act(Action::Adc { ch: smk::ANALOG_FADER0 + number(&w[1][1..]) as u8 - 1, value: number(&w[2]) as u16 }); } }
         let linked = matches!(setup, "M" | "A");
         if linked { self.partner.join(); }
         if !case.cold { self.pass(START + if linked { JOINED } else { 0 }); }
+    }
+
+    fn play(&mut self, case: &Case) {
         let mut writes = 0;
         let mut at = 0;
         let mut waiting = 0;
@@ -707,6 +712,35 @@ fn note_tone(name: &str) -> f32 {
     440.0 * 2f32.powf((step as f32 - 9.0) / 12.0 + number(&name[split..]) - 4.0)
 }
 
+fn place_of_what_is_known(order: &Order) -> Option<PathBuf> {
+    let mut mixed = std::hash::DefaultHasher::new();
+    std::fs::read(std::env::current_exe().ok()?).ok()?.hash(&mut mixed);
+    order.build.package.hash(&mut mixed);
+    order.build.symbols.hash(&mut mixed);
+    Some(crate::builds::shelf().join("known").join(format!("{:016x}", mixed.finish())))
+}
+
+fn keep_what_is_known(order: &Order, base: f32, drums: &[Sound]) {
+    let Some(place) = place_of_what_is_known(order) else { return };
+    let content = [&base.to_le_bytes()[..], &drums.iter().flat_map(Sound::to_bytes).collect::<Vec<u8>>()].concat();
+    let on_the_way = place.with_extension(std::process::id().to_string());
+    let _ = std::fs::create_dir_all(place.parent().unwrap_or(&place)).and_then(|()| std::fs::write(&on_the_way, content)).and_then(|()| std::fs::rename(&on_the_way, &place));
+    forget_the_oldest(place.parent().unwrap_or(&place));
+}
+
+fn forget_the_oldest(folder: &Path) {
+    let mut kept: Vec<_> = std::fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
+    kept.sort();
+    for (_, path) in kept.iter().rev().skip(KNOWN_KEPT) { let _ = std::fs::remove_file(path); }
+}
+
+fn known_already(blank: &Known, order: &Order) -> Option<Known> {
+    let content = std::fs::read(place_of_what_is_known(order)?).ok()?;
+    let (base, mut rest) = content.split_first_chunk::<4>()?;
+    let drums = (0..12).map(|_| Sound::from_bytes(&mut rest)).collect::<Option<Vec<_>>>()?;
+    rest.is_empty().then(|| Known { shown: blank.shown, drums, base: f32::from_le_bytes(*base), examine: order.examine, battery: order.battery, bootloader: order.bootloader })
+}
+
 fn learnt(blank: Known, order: &Order, flash: &[u8]) -> Result<Known, String> {
     let mut p = Player::new(&blank, &order.build.package, flash, false, order.partners)?;
     p.pass(START);
@@ -715,6 +749,7 @@ fn learnt(blank: Known, order: &Order, flash: &[u8]) -> Result<Known, String> {
     p.listen("bass", 500, &[words("during bass tap U1 450")]);
     let base = p.recordings["bass"][0].part(80.0, 450.0).pitch().unwrap_or(32.7);
     let drums = p.recordings["drum"].clone();
+    keep_what_is_known(order, base, &drums);
     Ok(Known { drums, base, examine: order.examine, battery: order.battery, bootloader: order.bootloader, ..blank })
 }
 
@@ -736,19 +771,68 @@ fn played(case: &Case, setup: &str, known: &Known, flash: &[u8], order: &Order) 
     let label = format!("{}-{setup}", case.name.replace([' ', '/'], "-"));
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut p = Player::new(known, &order.build.package, flash, case.strict, order.partners)?;
-        let why = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p.play(case, setup))).err();
-        if let Some(NotHere(why)) = why.as_ref().and_then(|w| w.downcast_ref::<NotHere>()) { return Ok((Some(why.clone()), vec![], vec![])); }
-        if let Some(why) = why { let at = p.now(); p.problems.insert(0, Problem { at, text: format!("stopped: {}", crate::reason(why)) }); }
-        p.problems.sort_by_key(|x| x.at);
-        let seen = evidence(&p, &order.results, &label);
-        Ok::<_, String>((None, p.problems, seen))
+        let why = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { p.begin(case, setup); p.play(case) })).err();
+        Ok::<_, String>(judged(p, why, order, &label))
     }));
-    let (left_out, problems, seen) = match run {
-        Ok(Ok(done)) => done,
-        Ok(Err(why)) => (None, vec![Problem { at: 0, text: why }], vec![]),
-        Err(why) => (None, vec![Problem { at: 0, text: crate::reason(why) }], vec![]),
+    let end = match run {
+        Ok(Ok(end)) => end,
+        Ok(Err(why)) => End::broken(why),
+        Err(why) => End::broken(crate::reason(why)),
     };
-    Outcome { name: case.name.clone(), setup: setup.into(), left_out, problems, seen, seconds: began.elapsed().as_secs_f64() }
+    end.of(case, setup, began)
+}
+
+#[derive(Default)]
+struct End { left_out: Option<String>, problems: Vec<Problem>, seen: Vec<PathBuf> }
+
+impl End {
+    fn broken(why: String) -> End { End { problems: vec![Problem { at: 0, text: why }], ..Default::default() } }
+    fn of(self, case: &Case, setup: &str, began: std::time::Instant) -> Outcome {
+        Outcome { name: case.name.clone(), setup: setup.into(), left_out: self.left_out, problems: self.problems, seen: self.seen, seconds: began.elapsed().as_secs_f64() }
+    }
+    fn to_text(&self) -> String {
+        json!({"left_out": self.left_out, "problems": self.problems.iter().map(|p| json!([p.at, p.text])).collect::<Vec<_>>(), "seen": self.seen}).to_string()
+    }
+    fn from_text(text: &str) -> Option<End> {
+        let v: Value = serde_json::from_str(text).ok()?;
+        Some(End {
+            left_out: v["left_out"].as_str().map(String::from),
+            problems: v["problems"].as_array()?.iter().map(|p| Some(Problem { at: p[0].as_u64()?, text: p[1].as_str()?.into() })).collect::<Option<_>>()?,
+            seen: v["seen"].as_array()?.iter().map(|p| p.as_str().map(PathBuf::from)).collect::<Option<_>>()?,
+        })
+    }
+}
+
+type Started<'a> = HashMap<(bool, bool), Player<'a>>;
+
+fn starts_like_others(case: &Case, order: &Order) -> bool {
+    !case.cold && order.examine.is_none() && order.between.is_none() && !(order.partners)().in_real_time() && !case.lines.iter().any(|l| l.starts_with("preset "))
+}
+
+fn played_from_a_start<'a>(started: &mut Started<'a>, case: &Case, setup: &str, known: &'a Known, flash: &[u8], order: &'a Order) -> Outcome {
+    if !starts_like_others(case, order) { return played(case, setup, known, flash, order); }
+    let began = std::time::Instant::now();
+    let label = format!("{}-{setup}", case.name.replace([' ', '/'], "-"));
+    let kind = (matches!(setup, "M" | "A"), case.strict);
+    if !started.contains_key(&kind) {
+        let one = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Player::new(known, &order.build.package, flash, case.strict, order.partners).map(|mut p| { p.begin(case, setup); p })));
+        let Ok(Ok(one)) = one else { return played(case, setup, known, flash, order) };
+        started.insert(kind, one);
+    }
+    let answer = crate::apart::in_a_copy_of_this_process(|| {
+        let mut p = started.remove(&kind).unwrap();
+        let why = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p.play(case))).err();
+        judged(p, why, order, &label).to_text()
+    });
+    answer.and_then(|text| End::from_text(&text).ok_or_else(|| "the copy's answer cannot be read".into())).unwrap_or_else(End::broken).of(case, setup, began)
+}
+
+fn judged(mut p: Player, why: Option<Box<dyn std::any::Any + Send>>, order: &Order, label: &str) -> End {
+    if let Some(NotHere(why)) = why.as_ref().and_then(|w| w.downcast_ref::<NotHere>()) { return End { left_out: Some(why.clone()), ..Default::default() }; }
+    if let Some(why) = why { let at = p.now(); p.problems.insert(0, Problem { at, text: format!("stopped: {}", crate::reason(why)) }); }
+    p.problems.sort_by_key(|x| x.at);
+    let seen = evidence(&p, &order.results, label);
+    End { left_out: None, problems: p.problems, seen }
 }
 
 pub fn run(order: &Order) -> Result<(bool, Value), String> {
@@ -759,16 +843,15 @@ pub fn run(order: &Order) -> Result<(bool, Value), String> {
     std::fs::create_dir_all(&order.results).map_err(|e| format!("{}: {e}", order.results.display()))?;
     if order.between.is_some() { order.before_each()?; }
     let flash = Keyboard::on(&order.build.package, None, Setup::default())?.flash();
-    renews_what_it_shows(&blank, order, &flash)?;
-    let known = learnt(blank, order, &flash)?;
+    let known = known_already(&blank, order).map_or_else(|| { renews_what_it_shows(&blank, order, &flash)?; learnt(blank, order, &flash) }, Ok)?;
     let (next, outcomes) = (AtomicUsize::new(0), Mutex::new(vec![]));
     std::thread::scope(|scope| for _ in 0..order.players.min(runs.len()) {
-        scope.spawn(|| while let Some((case, setup)) = runs.get(next.fetch_add(1, Ordering::Relaxed)) {
+        scope.spawn(|| { let mut started = Started::new(); while let Some((case, setup)) = runs.get(next.fetch_add(1, Ordering::Relaxed)) {
             if let Err(why) = order.before_each() { eprintln!("{why}"); return; }
-            let done = played(case, setup, &known, &flash, order);
-            if !order.quiet { tell(&done, order); }
+            let done = played_from_a_start(&mut started, case, setup, &known, &flash, order);
+            if !order.quiet { crate::apart::undisturbed(|| tell(&done, order)); }
             outcomes.lock().unwrap().push(done);
-        });
+        } });
     });
     let mut outcomes = outcomes.into_inner().unwrap();
     outcomes.sort_by(|a, b| (&a.name, &a.setup).cmp(&(&b.name, &b.setup)));
