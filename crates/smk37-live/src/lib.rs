@@ -1,6 +1,11 @@
 pub mod bridge;
 pub mod builds;
 pub mod cases;
+pub mod chip;
+pub mod compare;
+pub mod crew;
+pub mod delay;
+pub mod flash;
 pub mod hear;
 pub mod keyboard;
 pub mod load;
@@ -18,6 +23,9 @@ pub mod sound_card;
 pub mod steps;
 pub mod terminal;
 pub mod tie;
+pub mod time;
+pub mod unpng;
+pub mod update;
 pub mod wav;
 
 pub fn reason(panic: Box<dyn std::any::Any + Send>) -> String {

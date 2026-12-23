@@ -6,7 +6,7 @@ use smk37_live::keyboard::{flash_with_modules, Keyboard, Setup};
 use smk37_live::partner::{Partner, StandIn};
 use smk37_live::real_partner::RealPartner;
 use smk37_live::session::Session;
-use smk37_live::{cases, load, meet, play, random, steps};
+use smk37_live::{cases, chip, compare, delay, flash, load, meet, play, random, steps, time};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -29,13 +29,25 @@ firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; with
   link --mc420 a:p     link to an MC-420 and count the traffic, --seconds n
   probe                call it over Bluetooth from a stand-in and play
   fetch                get the newest build
+  flash                every write to the flash in an ordinary session, and that the guarded sectors stay
+      --against folder     install from and to V016, SMK-dee and Melodee (stock-016.fwsc, smk-dee.fwsc, melodee.fwsc there,
+                           fetched if missing; "shelf" takes the tool's own copies), power cuts on the way
+      --cuts n             places to cut the power in every installation, 7, or all for every state of the flash
+  delay                from a key's second contact to sound at the output, --limit ms, 6
+  time <image> <symbols> [function arguments...]    a flat image's functions on the cost model
+      --script file        jobs of calls instead of one function, see docs/TIME.md    --times n
+      --listing file       time and count of every instruction of the first job, beside --disassembly file
+      --read symbol:bytes  --floats symbol:n    --limit us
+  compare <a> <b> [steps]  two packages with the same steps, two sounds, two pictures or two folders of them
+      --within dB          the difference in sound may be this far below the first
 
-  --out folder  --json  --strict  --worn  --loss share  --flash file  --modules file
+  --out folder  --json  --strict  --worn  --loss share  --flash file  --modules file  --erase-ms n
 exit code 0: right, 1: something is wrong, 2: it could not run";
 
-const VERBS: [&str; 11] = ["play", "run", "cases", "shot", "listen", "load", "random", "link", "probe", "fetch", "help"];
-const TAKES_A_VALUE: [&str; 16] = ["--mc420", "--midi", "--seconds", "--share", "--players", "--at", "--out", "--loss", "--flash", "--modules", "--interval", "--cases", "--symbols", "--seed", "--runs", "--between"];
+const VERBS: [&str; 15] = ["flash", "delay", "time", "compare", "play", "run", "cases", "shot", "listen", "load", "random", "link", "probe", "fetch", "help"];
+const TAKES_A_VALUE: [&str; 27] = ["--against", "--cuts", "--erase-ms", "--limit", "--script", "--listing", "--disassembly", "--read", "--floats", "--times", "--within", "--mc420", "--midi", "--seconds", "--share", "--players", "--at", "--out", "--loss", "--flash", "--modules", "--interval", "--cases", "--symbols", "--seed", "--runs", "--between"];
 const SWITCHES: [&str; 4] = ["--silent", "--json", "--strict", "--worn"];
+const SECTORS_LONG_IS_A_BLOCK: u64 = 5;
 const PLACES_OF_THE_CASES: [&str; 2] = ["instrument/cases", "/data/workspace/smk37-instrument/instrument/cases"];
 
 struct Asked { firmware: Option<String>, verb: String, rest: Vec<String>, options: Vec<(String, String)> }
@@ -66,21 +78,32 @@ impl Asked {
     }
     fn players(&self) -> Result<usize, String> { Ok(self.number("--players")?.unwrap_or_else(|| if std::env::var_os("CI").is_some() { std::thread::available_parallelism().map_or(2, |n| n.get()) } else { 4 })) }
     fn results(&self) -> PathBuf { self.value("--out").map(PathBuf::from).unwrap_or_else(|| builds::shelf().join("results")) }
-    fn setup(&self, radio: bool) -> Setup {
+    fn setup(&self, radio: bool) -> Result<Setup, String> {
         let worn = self.has("--worn");
-        Setup { strict: self.has("--strict"), reality: if worn { Reality::worn() } else { Reality::default() }, flash_times: worn.then_some(FlashTimes::TYPICAL), radio }
+        let slow = self.number::<u32>("--erase-ms")?.map(|ms| FlashTimes { sector_us: ms as u64 * 1000, block_us: ms as u64 * SECTORS_LONG_IS_A_BLOCK * 1000, ..FlashTimes::TYPICAL });
+        Ok(Setup { strict: self.has("--strict"), reality: if worn { Reality::worn() } else { Reality::default() }, flash_times: slow.or(worn.then_some(FlashTimes::TYPICAL)), radio })
     }
-    fn keyboard(&self, build: &Build, radio: bool) -> Result<Keyboard, String> {
+    fn keyboard(&self, build: &Build, radio: bool) -> Result<Keyboard, String> { self.keyboard_as(build, self.setup(radio)?) }
+    fn keyboard_as(&self, build: &Build, setup: Setup) -> Result<Keyboard, String> {
         let flash = match (self.value("--flash"), self.value("--modules")) {
             (Some(path), _) => Some(read(path)?),
             (None, Some(bundle)) => Some(flash_with_modules(&build.package, &read(bundle)?)?),
             _ => None,
         };
-        let mut k = Keyboard::on(&build.package, flash.as_deref(), self.setup(radio))?;
+        let mut k = Keyboard::on(&build.package, flash.as_deref(), setup)?;
         k.m.soc.radio.central.loss = self.number("--loss")?.unwrap_or(0.0);
         Ok(k)
     }
-    fn again(&self, build: &Build) -> String { format!("smk37 {}{}", build.asked_as, self.options.iter().filter(|o| matches!(o.0.as_str(), "--strict" | "--worn" | "--loss" | "--flash" | "--modules")).map(|o| format!(" {} {}", o.0, o.1)).collect::<String>().trim_end()) }
+    fn again(&self, build: &Build) -> String { format!("smk37 {}{}", build.asked_as, self.options.iter().filter(|o| matches!(o.0.as_str(), "--strict" | "--worn" | "--loss" | "--flash" | "--modules" | "--erase-ms")).map(|o| format!(" {} {}", o.0, o.1)).collect::<String>().trim_end()) }
+    fn repeated(&self, firmware: Option<&str>) -> String {
+        let options = self.options.iter().filter(|o| o.0 != "--json").flat_map(|(name, value)| [name.as_str(), value.as_str()]).filter(|w| !w.is_empty());
+        let words = ["smk37"].into_iter().chain(firmware).chain([self.verb.as_str()]).chain(self.rest.iter().map(String::as_str)).chain(options);
+        words.map(|w| if w.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./:=,+@%".contains(&b)) { w.into() } else { format!("'{}'", w.replace('\'', "'\\''")) }).collect::<Vec<String>>().join(" ")
+    }
+    fn answer(&self, firmware: Option<&str>, right: bool, text: String, name: &str, json: Value) -> Answer {
+        let again = self.repeated(firmware);
+        Answer { right, text: if right { text } else { format!("{text}again: {again}\n") }, json: json!({"right": right, "again": again, name: json}) }
+    }
 }
 
 fn read(path: &str) -> Result<Vec<u8>, String> { std::fs::read(path).map_err(|e| format!("{path}: {e}")) }
@@ -134,14 +157,14 @@ fn play_live(asked: &Asked) -> Result<Answer, String> {
     right(text, json!({"speed": pace.speed, "lost_ms": pace.time_lost_ms, "slips": pace.slips, "again": again}))
 }
 
-fn steps_of(asked: &Asked) -> Result<Vec<steps::Step>, String> {
+fn steps_of(paths: &[String]) -> Result<Vec<steps::Step>, String> {
     let mut all = vec![];
-    for path in &asked.rest { all.extend(steps::read(&String::from_utf8_lossy(&read(path)?)).map_err(|e| format!("{path}: {e}"))?); }
+    for path in paths { all.extend(steps::read(&String::from_utf8_lossy(&read(path)?)).map_err(|e| format!("{path}: {e}"))?); }
     Ok(all)
 }
 
 fn listen(asked: &Asked) -> Result<Answer, String> {
-    let mut steps = steps_of(asked)?;
+    let mut steps = steps_of(&asked.rest)?;
     let build = asked.build()?;
     if asked.verb == "shot" {
         let last = steps.last().map_or(0, |s| s.at_us);
@@ -158,8 +181,50 @@ fn listen(asked: &Asked) -> Result<Answer, String> {
     Ok(Answer { right: end.is_ok() && player.starved == 0, text, json: json!({"events": player.events, "files": player.files, "missed": player.starved, "halted": end.err(), "at_us": k.microseconds()}) })
 }
 
+fn time_of(asked: &Asked) -> Result<Answer, String> {
+    let [image, symbols, call @ ..] = &asked.rest[..] else { return Err("time needs an image and its symbols".into()) };
+    let text = |path: &str| Ok::<_, String>(String::from_utf8_lossy(&read(path)?).into_owned());
+    let names = chip::Names::read(&text(symbols)?).map_err(|e| format!("{symbols}: {e}"))?;
+    let mut script = match (asked.value("--script"), call) {
+        (Some(path), []) => text(path)?,
+        (None, [_, ..]) => time::one_call(call, asked.number("--times")?.unwrap_or(1)),
+        _ => return Err("time needs either a function or --script file".into()),
+    };
+    if let (Some(limit), Some(name)) = (asked.number::<f64>("--limit")?, call.first()) { script += &format!("limit {name} {limit}\n"); }
+    for (name, value) in &asked.options { if matches!(name.as_str(), "--read" | "--floats") { script += &format!("{} {value}\n", &name[2..]); } }
+    let done = time::run(&read(image)?, &time::script(&script, &names)?, &asked.results(), asked.players()?)?;
+    if let Some(path) = asked.value("--listing") {
+        let disassembly = asked.value("--disassembly").map(text).transpose()?;
+        std::fs::write(path, time::listing(time::first(&done), &names, disassembly.as_deref())).map_err(|e| format!("{path}: {e}"))?;
+    }
+    Ok(asked.answer(None, time::right(&done), time::as_text(&done), "jobs", time::as_json(&done, &names)))
+}
+
+fn compared(asked: &Asked) -> Result<Answer, String> {
+    let [a, b, ..] = &asked.rest[..] else { return Err("compare needs two packages, sounds, pictures or folders".into()) };
+    let order = compare::Order { steps: steps_of(&asked.rest[2..])?, within_db: asked.number("--within")?, results: &asked.results(), keyboard: &|build| asked.keyboard(build, false) };
+    let found = compare::run(a, b, order)?;
+    Ok(asked.answer(None, found.same, found.text, "found", found.json))
+}
+
 fn answer(asked: &Asked) -> Result<Answer, String> {
+    if asked.firmware.is_some() && matches!(asked.verb.as_str(), "time" | "compare") { return Err(format!("{} takes no firmware before it", asked.verb)); }
     match asked.verb.as_str() {
+        "flash" => {
+            let cuts = flash::Cuts::read(asked.value("--cuts"))?;
+            let build = asked.build()?;
+            let order = flash::Order { build: &build, against: asked.value("--against"), cuts, players: asked.players()?, setup: asked.setup(false)? };
+            let (right, text, json) = flash::run(&order, &mut asked.keyboard(&build, false)?)?;
+            Ok(asked.answer(Some(&build.asked_as), right, text, "flash", json))
+        }
+        "delay" => {
+            let build = asked.build()?;
+            let mut k = asked.keyboard_as(&build, Setup { strict: true, ..asked.setup(false)? })?;
+            let keys = delay::measure(&mut k, asked.number("--limit")?.unwrap_or(delay::USUAL_LIMIT_MS))?;
+            Ok(asked.answer(Some(&build.asked_as), keys.iter().all(|k| k["right"] == true), delay::as_text(&keys), "keys", json!(keys)))
+        }
+        "time" => time_of(asked),
+        "compare" => compared(asked),
         "play" => play_live(asked),
         "run" => run_cases(asked),
         "cases" => { let list = shelf(asked)?.list(); right(list.clone(), json!(list.lines().collect::<Vec<_>>())) }
@@ -171,7 +236,7 @@ fn answer(asked: &Asked) -> Result<Answer, String> {
         }
         "random" => {
             let build = asked.build()?;
-            let found = random::run(&random::Order { again: asked.again(&build), build: &build, setup: asked.setup(false), seed: asked.number("--seed")?.unwrap_or(1), runs: asked.number("--runs")?.unwrap_or(1), seconds: asked.number("--seconds")?.unwrap_or(60), players: asked.players()?, results: &asked.results() })?;
+            let found = random::run(&random::Order { again: asked.again(&build), build: &build, setup: asked.setup(false)?, seed: asked.number("--seed")?.unwrap_or(1), runs: asked.number("--runs")?.unwrap_or(1), seconds: asked.number("--seconds")?.unwrap_or(60), players: asked.players()?, results: &asked.results() })?;
             Ok(Answer { right: found.iter().all(|f| f["right"] == true), text: random::as_text(&found), json: json!(found) })
         }
         "link" => {

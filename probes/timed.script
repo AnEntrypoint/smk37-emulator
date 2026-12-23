@@ -1,0 +1,27 @@
+given played name colour times
+    job $name
+    call setup $colour aside
+    repeat 40
+        every 10 call setup $colour as again aside
+        call smooth $times 0.25 as filter
+        call smooth 1 0.5 as mix
+    end
+    section screen
+    call setup $colour aside
+    repeat while 3
+        call piece as drawn if 1 else idle
+        if 1 send rect pixels
+    end
+    picture $name
+    section a while
+    repeat for 5 ms
+        every 1 ms call setup $colour as knob aside
+        call piece as drawn if 1 else idle
+        unless 3 pause 500
+    end
+    floats wave:4
+    read rect:4
+    limit filter 100
+end
+use played red 0xF800 1
+use played blue 0x001F 8

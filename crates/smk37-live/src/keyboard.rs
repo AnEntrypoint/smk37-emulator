@@ -62,7 +62,6 @@ pub struct Keyboard {
     pub radio_heard: Vec<Heard>,
     pub writes: Vec<Write>,
     pub touched: BTreeSet<usize>,
-    pub confirms: bool,
     sound_from: usize,
     guarded: Vec<(usize, Vec<u8>)>,
     flash_seen: u32,
@@ -73,7 +72,7 @@ pub struct Keyboard {
 impl Keyboard {
     fn around(m: Machine) -> Keyboard {
         let (flash_operations, flash_was, flash_seen) = (m.soc.flash.ops, m.soc.flash.mem.clone(), m.soc.flash.revision);
-        Keyboard { m, heard: vec![], jack_heard: vec![], radio_heard: vec![], writes: vec![], touched: BTreeSet::new(), confirms: false, sound_from: 0, guarded: vec![], flash_seen, flash_operations, flash_was }
+        Keyboard { m, heard: vec![], jack_heard: vec![], radio_heard: vec![], writes: vec![], touched: BTreeSet::new(), sound_from: 0, guarded: vec![], flash_seen, flash_operations, flash_was }
     }
 
     pub fn on(package: &[u8], flash: Option<&[u8]>, setup: Setup) -> Result<Keyboard, String> {

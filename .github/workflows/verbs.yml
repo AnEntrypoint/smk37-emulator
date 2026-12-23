@@ -1,0 +1,168 @@
+name: verbs
+on:
+  workflow_dispatch:
+    inputs:
+      cuts: {default: '7'}
+  push:
+    branches: [main]
+    paths:
+      - 'crates/smk37-live/src/flash.rs'
+      - 'crates/smk37-live/src/update.rs'
+      - 'crates/smk37-live/src/delay.rs'
+      - 'crates/smk37-live/src/chip.rs'
+      - 'crates/smk37-live/src/time.rs'
+      - 'crates/smk37-live/src/compare.rs'
+      - 'crates/smk37-live/src/unpng.rs'
+      - 'crates/smk37-live/src/crew.rs'
+      - 'probes/timed.*'
+      - '.github/workflows/verbs.yml'
+concurrency: {group: 'verbs-${{ github.sha }}'}
+defaults: {run: {shell: bash}}
+permissions: {contents: read}
+env:
+  RELEASE: https://github.com/keremimo/melodee/releases/download/v2.0.0-beta.1
+  TOOL: |
+    ends() { local wanted=$1 code=0; shift; echo "== smk37 $*"; "$RUNNER_TEMP/smk37" "$@" || code=$?; [ "$code" = "$wanted" ] || { echo "exit $code instead of $wanted"; return 1; }; }
+    beta=$RUNNER_TEMP/beta.fwsc
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: verbs-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: verbs-${{ hashFiles('Cargo.lock') }}-
+      - run: cargo test --release --locked -p smk37-live
+      - run: |
+          cargo build --release --locked -p smk37-live
+          curl -fsSL --retry 3 -o target/release/beta.fwsc "$RELEASE/melodee-smk37-elite-2.0.0-beta.1.fwsc"
+          sha256sum target/release/beta.fwsc
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tool
+          retention-days: 1
+          path: |
+            target/release/smk37
+            target/release/beta.fwsc
+  flash:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        way: ['', '--erase-ms 600']
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: tool, path: '${{ runner.temp }}'}
+      - run: chmod +x "$RUNNER_TEMP/smk37"
+      - name: an ordinary session
+        run: |
+          eval "$TOOL"
+          ends 0 "$beta" flash ${{ matrix.way }}
+      - name: installations both ways and power cuts
+        if: '!cancelled()'
+        run: |
+          eval "$TOOL"
+          ends 0 "$beta" flash --against shelf --cuts ${{ inputs.cuts || '7' }} ${{ matrix.way }}
+      - name: broken packages
+        if: '!cancelled() && matrix.way == '''''
+        run: |
+          eval "$TOOL"
+          head -c 200000 "$beta" > "$RUNNER_TEMP/short.fwsc"
+          ends 2 "$RUNNER_TEMP/short.fwsc" flash
+          mkdir "$RUNNER_TEMP/damaged"
+          cp ~/.cache/smk37/originals/*.fwsc "$RUNNER_TEMP/damaged/"
+          printf 'broken' | dd of="$RUNNER_TEMP/damaged/smk-dee.fwsc" bs=1 seek=300000 conv=notrunc status=none
+          ends 1 "$beta" flash --against "$RUNNER_TEMP/damaged" --cuts 1
+  delay:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: tool, path: '${{ runner.temp }}'}
+      - run: chmod +x "$RUNNER_TEMP/smk37"
+      - run: |
+          eval "$TOOL"
+          ends 0 "$beta" delay --limit 20
+      - if: '!cancelled()'
+        run: |
+          eval "$TOOL"
+          ends 1 "$beta" delay --limit 0.1
+          ends 2 "$beta" delay --limit soon
+  compare:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: tool, path: '${{ runner.temp }}'}
+      - run: chmod +x "$RUNNER_TEMP/smk37"
+      - run: |
+          eval "$TOOL"
+          ends 0 compare "$beta" "$beta" --out "$RUNNER_TEMP/same"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/dee.fwsc" https://raw.githubusercontent.com/djStrombo/SMK-dee/5f80fcefe4c58ade53e73285eda30f4cacdf9af1/web/firmware/smk-dee-elite.fwsc
+          ends 1 compare "$beta" "$RUNNER_TEMP/dee.fwsc" --out "$RUNNER_TEMP/other"
+          cd "$RUNNER_TEMP"
+          ends 0 compare same/first same/second
+          ends 0 compare same/first/played.wav same/second/played.wav
+          ends 1 compare other/first/played.wav other/second/played.wav --json
+          ends 1 compare other/first/end.png other/second/end.png
+          python3 -m venv venv && venv/bin/pip -q install Pillow==12.3.0
+          venv/bin/python -c "from PIL import Image; i = Image.open('same/first/end.png'); i.save('packed.png'); i.save('same.ppm'); i.putpixel((17, 5), (255, 0, 255)); i.save('dot.png')"
+          ends 0 compare same/first/end.png packed.png
+          ends 0 compare packed.png same.ppm
+          ends 1 compare packed.png dot.png --json | tee dot.json
+          grep '^{' dot.json | jq -e '.found.first == [17, 5] and .found.dots == 1'
+          head -c 900 packed.png > cut.png
+          ends 2 compare packed.png cut.png
+          ends 2 compare packed.png same/first/nothing.wav
+  time:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with: {sparse-checkout: probes}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: tool, path: '${{ runner.temp }}'}
+      - id: maker
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with: {path: ~/.jieli, key: jieli-linux-toolchain}
+      - if: steps.maker.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.jieli
+          curl -fL --retry 3 https://pkgman.jieliapp.com/s/linux-toolchain | tar -xJ -C ~/.jieli
+          ln -sfn "$(basename "$(ls -d ~/.jieli/jieli-linux-toolchains-* | sort | tail -1)")" ~/.jieli/toolchain
+      - run: |
+          chmod +x "$RUNNER_TEMP/smk37"
+          tools=~/.jieli/toolchain
+          "$tools/pi32v2/bin/clang" -target pi32v2 -mcpu=r3 -mfprev1 -ffp-contract=off -O2 -ffreestanding -fno-builtin -Wall -c probes/timed.c -o "$RUNNER_TEMP/timed.o"
+          cd "$RUNNER_TEMP"
+          "$tools/pi32v2/bin/ld" -T "$GITHUB_WORKSPACE/probes/timed.ld" timed.o -o timed.elf
+          "$tools/common/bin/objcopy" -O binary -j .text timed.elf timed.bin
+          "$tools/common/bin/objdump" -t timed.elf > timed.sym
+          "$tools/common/bin/objdump" -d -mcpu=r3 -mattr=+fprev1 timed.elf > timed.dis
+          cat timed.sym
+      - run: |
+          eval "$TOOL"
+          cd "$RUNNER_TEMP"
+          ends 0 time timed.bin timed.sym smooth 4 0.25 --times 3 --limit 200 --floats wave:2 --read rect:4
+          ends 1 time timed.bin timed.sym smooth 400 0.25 --limit 1
+          ends 1 time timed.bin timed.sym outside
+          ends 1 time timed.bin timed.sym endless
+          ends 2 time timed.bin timed.sym nobody
+          ends 0 time timed.bin timed.sym --script "$GITHUB_WORKSPACE/probes/timed.script" --out glass --listing profile.txt --disassembly timed.dis
+          grep -E '^ *[0-9]' profile.txt | sort -rn | head -n 12
+          ends 0 time timed.bin timed.sym --script "$GITHUB_WORKSPACE/probes/timed.script" --out glass --json > told.txt
+          grep '^{' told.txt > told.json
+          jq -e '[.jobs[] | .sections[0].calls.filter.count == 40 and .sections[0].calls.again.count == 4 and .sections[1].calls.sent.count == 12] == [true, true]' told.json
+          jq '[.jobs[].sections[0].calls | .filter.most_us + .mix.most_us] | max' told.json
+          ends 1 compare glass/red.png glass/blue.png --json | tee glass.json
+          grep '^{' glass.json | jq -e '.found.rectangle == {"x": 0, "y": 80, "width": 240, "height": 20}'

@@ -12,6 +12,9 @@
   Builds, whole suites, random runs, long loads and checked runs stay in GitHub Actions; there `uses: AnEntrypoint/smk37-emulator/tool@main` puts it on the path.
 - Results depend on emulated time only. Real time counts in `play`, `link` and cases against a real MC-420, and there the tool says when it could not keep up.
 - `play` writes everything done to a steps file; `listen` plays it again exactly. Not kept: what a linked MC-420 sent.
+- `smk37 flash` sees the flash after every erase and page program; a cut falls between two of them, and the loader taken from the staged flash has to finish from there.
+- `smk37 delay` counts in frames of 544/24 us, not in milliseconds: the chip plays 24 000 000/544 = 44 117.6 frames a second.
+- `smk37 time` is described in docs/TIME.md; a test reads the scripts there.
 - Firmware packages, flash images and device tokens are never committed.
 - A part is changed only with its evidence, and docs/ACCURACY.md is changed in the same commit.
 - Nothing is sent to a Pi before a turn is agreed in mc-420's queue.
