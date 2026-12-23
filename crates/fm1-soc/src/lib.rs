@@ -176,7 +176,7 @@ const SFR_HI: u32 = 0x14000;
 const fn sfr_region(a: u32) -> Region {
     match a {
         0x12e00..=0x12e3f => Region::Alnk,
-        0x10000..=0x1001f => Region::Clk,
+        0x10000..=0x1001f | 0x100c0..=0x100c7 => Region::Clk,
         0x10400..=0x1091f => Region::Timer,
         0x11c00..=0x11c1f => Region::Spi0,
         0x11d00..=0x11d1f => Region::Spi1,
@@ -1859,7 +1859,7 @@ mod tests {
             0x50000..=0x501ff => Region::Gpio,
             0x51000..=0x5103f => Region::Iomap,
             0x40300..=0x4030f => Region::Sfcenc,
-            0x10000..=0x1001f => Region::Clk,
+            0x10000..=0x1001f | 0x100c0..=0x100c7 => Region::Clk,
             0x10400..=0x1091f => Region::Timer,
             0x11c00..=0x11c1f => Region::Spi0,
             0x11d00..=0x11d1f => Region::Spi1,

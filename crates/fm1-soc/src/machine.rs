@@ -1994,7 +1994,7 @@ mod tests {
         run_blocks(&mut cpu, &mut soc, 1000, &mut ticked).unwrap();
         assert_eq!((soc.resets, cpu.pc, cpu.regs[4]), (1, XIP_BASE, 0x1234));
         assert_eq!(soc.read32(RAM_BASE + 0x7fd80), 0x5f627375);
-        assert_eq!(soc.sfr_get(0x100C0), 0x20);
+        assert_eq!(soc.read32(0x100C0), 0x20);
         assert_eq!(p33(&mut soc, 0x80, 0x12, 0x5e), 0);
         assert!(!soc.reset_due());
     }
