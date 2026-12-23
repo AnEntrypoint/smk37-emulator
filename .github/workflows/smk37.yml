@@ -1,0 +1,32 @@
+name: smk37
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['crates/fm1-core/**', 'crates/fm1-isa/**', 'crates/fm1-soc/**', 'crates/smk37-live/**', 'Cargo.lock', '.github/workflows/smk37.yml']
+concurrency: {group: smk37, cancel-in-progress: true}
+permissions: {contents: read}
+jobs:
+  tool:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: smk37-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: smk37-${{ hashFiles('Cargo.lock') }}-
+      - run: cargo test --release --locked -p smk37-live
+      - run: cargo build --release --locked -p smk37-live
+      - run: |
+          strip target/release/smk37
+          target/release/smk37 help
+          xz -k -9 target/release/smk37 && ls -l target/release/smk37*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: smk37-x86_64
+          path: target/release/smk37
+          retention-days: 90

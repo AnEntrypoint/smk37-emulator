@@ -1437,7 +1437,7 @@ impl Machine {
         let (mut cpu, mut soc) = Self::start(st.xip, st.entry, o);
         cpu.regs[0] = stock_boot(&mut soc, &st.flash, BOOT_PARAMS, st.board);
         if o.sfc {
-            soc.sfc_boot(st.key, st.app_end);
+            soc.sfc_boot(st.key);
         }
         Self::booted(cpu, soc, st.usr, st.usr_layout)
     }
@@ -4167,7 +4167,7 @@ mod machine_tests {
         soc.write32(params, params + 0x40);
         cpu.regs[0] = stock_boot(&mut soc, &st.flash, params, st.board);
         if sfc {
-            soc.sfc_boot(st.key, st.app_end);
+            soc.sfc_boot(st.key);
         }
         (cpu, soc)
     }
@@ -4375,10 +4375,10 @@ mod machine_tests {
         }
         for sfc in [true, false] {
             let mut m = blank(&Options { sfc, ..Options::default() });
-            assert_eq!(m.soc.read8(0x40300), if sfc { 3 } else { 0 }, "SFCENC as the loader leaves it, or as the chip starts");
+            assert_eq!(m.soc.read8(0x40300), if sfc { 1 } else { 0 }, "SFCENC as the loader leaves it, or as the chip starts");
             m.restore_sectors(&[(0x5000, &stored), (0x9000, &stored)]).unwrap();
             assert_eq!(m.soc.xip[0x1000..0x2000] == plain[..], sfc, "the app area: decrypted with the key, as stored without");
-            assert!(m.soc.xip[0x5000..0x6000] == stored[..], "past the app area: as stored");
+            assert_eq!(m.soc.xip[0x5000..0x6000] == stored[..], !sfc, "plain data reads enciphered until the firmware opens the window");
             assert!(m.soc.flash.mem[0x5000..0x6000] == stored[..], "the chip holds what was saved");
         }
     }

@@ -1,15 +1,46 @@
+use fm1_core::Bus;
 use fm1_soc::machine::{Machine, Options};
 use fm1_soc::reality::Reality;
 use fm1_soc::spiflash::FlashTimes;
-use fm1_soc::{smk, Action};
+use fm1_soc::{smk, Action, Board};
+use std::collections::BTreeSet;
 
 const EDITOR: [u8; 4] = [0xF0, 0x7D, 0x46, 0x4C];
 const COMMAND_BLUETOOTH: u8 = 52;
+const COMMAND_STATISTICS: u8 = 72;
 const COMMAND_MODULES: u8 = 84;
 const SETTLED_AFTER_MS: u64 = 5000;
 const CHIP: [u8; 3] = [0xB3, 0x60, 0x14];
+const LOADER_HOME: u32 = 0x01C0_A800;
+const SECTOR: usize = 4096;
+const INSTRUCTIONS_A_LOOK: u32 = 1000;
+const KEY_TRAVEL_US: u32 = 8000;
+pub const FRAMES_A_MICROSECOND: f64 = 24.0 / 544.0;
+pub const WAV_RATE: u32 = 44118;
+
+pub const KNOB_BANK: u8 = 0;
+pub const FADER_BANK: u8 = 1;
+pub const BACK: u8 = 2;
+pub const OUT: u8 = 3;
+pub const OCTAVE_DOWN: u8 = 4;
+pub const OCTAVE_UP: u8 = 5;
+pub const ARP: u8 = 6;
+pub const NOTE_REPEAT: u8 = 7;
+pub const SCALE: u8 = 8;
+pub const CHORD: u8 = 9;
+pub const GLOBE: u8 = 10;
+pub const BT: u8 = 11;
+pub const PATCH: u8 = 12;
+pub const PARA: u8 = 13;
+pub const FX: u8 = 14;
+pub const SEQ: u8 = 15;
+pub const PLAY: u8 = 16;
+pub const REC: u8 = 17;
 
 pub struct Heard { pub at_us: u64, pub bytes: Vec<u8> }
+
+#[derive(Clone, Debug)]
+pub struct Write { pub at_us: u64, pub sector: Option<usize>, pub operations: u32 }
 
 #[derive(Clone, Copy, Default)]
 pub struct Setup {
@@ -19,88 +50,160 @@ pub struct Setup {
     pub radio: bool,
 }
 
+impl Setup {
+    pub fn strict(strict: bool) -> Setup { Setup { strict, ..Default::default() } }
+    fn options(&self) -> Options { Options { jit: !self.strict, strict: self.strict, lcd_timed: self.strict, sfc: true, ..Default::default() } }
+}
+
 pub struct Keyboard {
     pub m: Machine,
-    pub usb_heard: Vec<Heard>,
+    pub heard: Vec<Heard>,
     pub jack_heard: Vec<(u64, u8)>,
     pub radio_heard: Vec<Heard>,
+    pub writes: Vec<Write>,
+    pub touched: BTreeSet<usize>,
+    pub confirms: bool,
+    sound_from: usize,
+    guarded: Vec<(usize, Vec<u8>)>,
+    flash_seen: u32,
+    flash_operations: u32,
+    flash_was: Vec<u8>,
 }
 
 impl Keyboard {
+    fn around(m: Machine) -> Keyboard {
+        let (flash_operations, flash_was, flash_seen) = (m.soc.flash.ops, m.soc.flash.mem.clone(), m.soc.flash.revision);
+        Keyboard { m, heard: vec![], jack_heard: vec![], radio_heard: vec![], writes: vec![], touched: BTreeSet::new(), confirms: false, sound_from: 0, guarded: vec![], flash_seen, flash_operations, flash_was }
+    }
+
     pub fn on(package: &[u8], flash: Option<&[u8]>, setup: Setup) -> Result<Keyboard, String> {
-        let options = Options { jit: !setup.strict, strict: setup.strict, lcd_timed: setup.strict, sfc: true, ..Default::default() };
-        let mut m = Machine::from_package(package, None, &options)?;
+        let mut m = Machine::from_package(package, None, &setup.options())?;
         m.soc.flash.jedec = CHIP;
         if let Some(image) = flash { m.soc.restore_flash(image); }
         m.soc.make_real(setup.reality, setup.flash_times);
         m.soc.usb_plug();
         if setup.radio { m.soc.radio_on(); }
-        Ok(Keyboard { m, usb_heard: vec![], jack_heard: vec![], radio_heard: vec![] })
+        Ok(Keyboard::around(m))
     }
 
-    pub fn microseconds(&self) -> u64 {
-        let p = &self.m.soc.periph;
-        (p.cycles as u128 * 1_000_000 / p.hz as u128) as u64
+    pub fn loader(image: &[u8], flash: &[u8]) -> Keyboard {
+        let mut m = Machine::from_image(vec![0xFF; 1 << 20], LOADER_HOME, &Options { user: false, ..Setup::default().options() });
+        m.soc.set_board(Board::Smk37);
+        m.soc.flash.jedec = CHIP;
+        m.soc.flash.load(flash);
+        for (i, &b) in image.iter().enumerate() { m.soc.write8(LOADER_HOME + i as u32, b); }
+        m.soc.usb_plug();
+        Keyboard::around(m)
     }
 
     fn in_microseconds(&self, cycles: u64) -> u64 { (cycles as u128 * 1_000_000 / self.m.soc.periph.hz as u128) as u64 }
+    pub fn microseconds(&self) -> u64 { self.in_microseconds(self.m.soc.periph.cycles) }
 
     pub fn run_until(&mut self, until_us: u64) -> Result<(), String> {
         while self.microseconds() < until_us {
-            self.m.run(1000)?;
-            let at_us = self.microseconds();
-            self.m.soc.usb.events.clear();
-            for bytes in self.m.soc.usb.midi_take() { self.usb_heard.push(Heard { at_us, bytes }); }
-            let jack = std::mem::take(&mut self.m.soc.periph.jack_out);
-            for (cycles, byte) in jack { let at = self.in_microseconds(cycles); self.jack_heard.push((at, byte)); }
-            while let Some((cycles, bytes)) = self.m.soc.radio.central.from_keyboard.pop_front() {
-                let at_us = self.in_microseconds(cycles);
-                self.radio_heard.push(Heard { at_us, bytes });
-            }
+            self.m.run(INSTRUCTIONS_A_LOOK).map_err(|why| format!("the keyboard halted at {} us: {why}", self.microseconds()))?;
+            self.collect();
         }
         Ok(())
     }
 
-    pub fn wait(&mut self, ms: u64) -> Result<(), String> { self.run_until(self.microseconds() + ms * 1000) }
-    pub fn act(&mut self, action: Action) { self.m.soc.periph.apply(&action); }
-    pub fn button(&mut self, which: u8, down: bool) { self.act(Action::Key { id: smk::BTN0 + which, down }); }
-    pub fn flash(&self) -> Vec<u8> { self.m.soc.flash.mem.clone() }
+    pub fn wait(&mut self, ms: u64) {
+        if let Err(why) = self.run_until(self.microseconds() + ms * 1000) { panic!("{why}"); }
+    }
 
-    pub fn ask(&mut self, command: u8, arguments: &[u8], ms: u64) -> Result<Option<Vec<u8>>, String> {
-        self.usb_heard.clear();
-        let head = [&EDITOR[..], &[command]].concat();
-        self.m.soc.usb.midi_send(&[&head[..], arguments, &[0xF7]].concat());
-        for _ in 0..ms / 5 {
-            self.wait(5)?;
-            if let Some(reply) = self.usb_heard.iter().find(|h| h.bytes.starts_with(&head)) {
-                return Ok(Some(reply.bytes[5..reply.bytes.len() - 1].to_vec()));
+    fn collect(&mut self) {
+        let at_us = self.microseconds();
+        self.watch_flash(at_us);
+        self.m.soc.usb.events.clear();
+        for bytes in self.m.soc.usb.midi_take() { self.heard.push(Heard { at_us, bytes }); }
+        for (cycles, byte) in std::mem::take(&mut self.m.soc.periph.jack_out) {
+            let at = self.in_microseconds(cycles);
+            self.jack_heard.push((at, byte));
+        }
+        while let Some((cycles, bytes)) = self.m.soc.radio.central.from_keyboard.pop_front() {
+            let at_us = self.in_microseconds(cycles);
+            self.radio_heard.push(Heard { at_us, bytes });
+        }
+    }
+
+    fn watch_flash(&mut self, at_us: u64) {
+        let flash = &self.m.soc.flash;
+        if flash.revision != self.flash_seen {
+            self.flash_seen = flash.revision;
+            for (at, was) in &self.guarded {
+                if flash.mem[*at..at + SECTOR] != was[..] { self.touched.insert(*at); }
             }
         }
-        Ok(None)
+        let operations = flash.ops.wrapping_sub(self.flash_operations);
+        if operations == 0 { return; }
+        self.flash_operations = flash.ops;
+        let changed: Vec<usize> = (0..flash.mem.len()).step_by(SECTOR).filter(|&at| flash.mem[at..at + SECTOR] != self.flash_was[at..at + SECTOR]).collect();
+        for &at in &changed { self.flash_was[at..at + SECTOR].copy_from_slice(&flash.mem[at..at + SECTOR]); }
+        if changed.is_empty() { self.writes.push(Write { at_us, sector: None, operations }); }
+        for at in changed { self.writes.push(Write { at_us, sector: Some(at), operations }); }
+    }
+
+    pub fn guard(&mut self, from: usize, to: usize) {
+        for at in (from..to).step_by(SECTOR) { self.guarded.push((at, self.m.soc.flash.mem[at..at + SECTOR].to_vec())); }
+    }
+
+    pub fn act(&mut self, action: Action) -> u64 {
+        self.m.soc.periph.apply(&action);
+        self.microseconds()
+    }
+    pub fn button(&mut self, which: u8, down: bool) -> u64 { self.act(Action::Key { id: smk::BTN0 + which, down }) }
+    pub fn key(&mut self, which: u8, down: bool) -> u64 {
+        if down { self.act(Action::Vel { us: KEY_TRAVEL_US }); }
+        self.act(Action::Key { id: which, down })
+    }
+    pub fn send(&mut self, bytes: &[u8]) { self.m.soc.usb.midi_send(bytes); }
+    pub fn flash(&self) -> Vec<u8> { self.m.soc.flash.mem.clone() }
+    pub fn pads(&self) -> [u32; smk::NPAD] { self.m.soc.periph.smk.pads }
+    pub fn starved(&self) -> u64 { self.m.soc.refill.starved }
+    pub fn word(&mut self, at: u32) -> u32 { (0..4).fold(0, |v, i| v | (self.m.soc.read8(at + i) as u32) << (8 * i)) }
+
+    pub fn forget(&mut self) {
+        self.heard.clear();
+        self.sound_from = self.m.soc.periph.audio.len();
+    }
+    pub fn take_sound(&mut self) -> Vec<i16> {
+        self.sound_from = 0;
+        std::mem::take(&mut self.m.soc.periph.audio)
+    }
+    pub fn loudest(&self) -> u32 { self.m.soc.periph.audio[self.sound_from..].iter().map(|s| s.unsigned_abs() as u32).max().unwrap_or(0) }
+
+    pub fn ask(&mut self, command: u8, arguments: &[u8], ms: u64) -> Option<Vec<u8>> {
+        self.forget();
+        let head = [&EDITOR[..], &[command]].concat();
+        self.send(&[&head[..], arguments, &[0xF7]].concat());
+        for _ in 0..ms / 5 {
+            self.wait(5);
+            if let Some(reply) = self.heard.iter().find(|h| h.bytes.starts_with(&head)) { return Some(reply.bytes[5..reply.bytes.len() - 1].to_vec()); }
+        }
+        None
     }
 
     pub fn bluetooth_visible(&mut self) -> Result<Vec<u8>, String> {
-        self.ask(COMMAND_BLUETOOTH, &[2, 1], 3000)?;
-        self.ask(COMMAND_BLUETOOTH, &[1, 1], 10_000)?.ok_or_else(|| "the firmware does not answer the Bluetooth command".into())
+        self.ask(COMMAND_BLUETOOTH, &[2, 1], 3000);
+        self.ask(COMMAND_BLUETOOTH, &[1, 1], 10_000).ok_or_else(|| "the firmware does not answer the Bluetooth command".into())
     }
 
-    pub fn statistics(&mut self) -> Result<Option<Vec<u8>>, String> { self.ask(72, &[32], 500) }
+    pub fn statistics(&mut self, reset: bool) -> Vec<u32> {
+        let answer = self.ask(COMMAND_STATISTICS, &[32 | reset as u8], 200).unwrap_or_default();
+        answer.get(1..).unwrap_or(&[]).chunks(5).map(|c| c.iter().enumerate().fold(0u32, |v, (i, &b)| v | (b as u32) << (7 * i))).collect()
+    }
 
     pub fn install_modules(&mut self, bundle: &[u8]) -> Result<usize, String> {
         let files = module_files(bundle)?;
         for (slot, file) in files.iter().enumerate() {
             let slot = slot as u8;
-            let step = |k: &mut Self, arguments: Vec<u8>, ms: u64| -> Result<(), String> {
-                match k.ask(COMMAND_MODULES, &arguments, ms)? {
-                    Some(answer) if answer.first() == Some(&0) || arguments[0] == 3 => Ok(()),
-                    answer => Err(format!("module {slot}: {answer:?}")),
-                }
+            let mut step = |arguments: Vec<u8>, ms: u64| match self.ask(COMMAND_MODULES, &arguments, ms) {
+                Some(answer) if answer.first() == Some(&0) || arguments[0] == 3 => Ok(()),
+                answer => Err(format!("module {slot}: {answer:?}")),
             };
-            step(self, [&[1, slot][..], &sevens(file.len(), 5)].concat(), 10_000)?;
-            for (i, part) in file.chunks(256).enumerate() {
-                step(self, [&[2, slot][..], &sevens(i * 256, 3), &packed(part)].concat(), 10_000)?;
-            }
-            step(self, vec![3, slot], 30_000)?;
+            step([&[1, slot][..], &sevens(file.len(), 5)].concat(), 10_000)?;
+            for (i, part) in file.chunks(256).enumerate() { step([&[2, slot][..], &sevens(i * 256, 3), &packed(part)].concat(), 10_000)?; }
+            step(vec![3, slot], 30_000)?;
         }
         Ok(files.len())
     }
@@ -108,9 +211,9 @@ impl Keyboard {
 
 pub fn flash_with_modules(package: &[u8], bundle: &[u8]) -> Result<Vec<u8>, String> {
     let mut k = Keyboard::on(package, None, Setup::default())?;
-    k.wait(SETTLED_AFTER_MS)?;
+    k.wait(SETTLED_AFTER_MS);
     k.install_modules(bundle)?;
-    k.wait(3000)?;
+    k.wait(3000);
     Ok(k.flash())
 }
 

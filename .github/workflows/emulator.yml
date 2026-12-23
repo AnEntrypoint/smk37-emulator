@@ -28,15 +28,13 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - run: cargo build --release --locked -p smk37-live
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: {name: smk37-x86_64, path: target/release/smk37, retention-days: 14, if-no-files-found: error}
       - run: |
           mkdir "$RUNNER_TEMP/package"
           cd "$RUNNER_TEMP/package"
           curl -fsSL --retry 3 -o package.fwsc "$RELEASE/melodee-smk37-elite-2.0.0-beta.1.fwsc"
           curl -fsSL --retry 3 -o modules.bin "$RELEASE/melodee-smk37-elite-2.0.0-beta.1-mods.bin"
           sha256sum package.fwsc modules.bin
-      - run: target/release/smk37 probe "$RUNNER_TEMP/package/package.fwsc" --modules "$RUNNER_TEMP/package/modules.bin"
+      - run: target/release/smk37 "$RUNNER_TEMP/package/package.fwsc" probe --modules "$RUNNER_TEMP/package/modules.bin"
       - if: always()
         env: {SMK37_RADIO_TRACE: '1'}
-        run: target/release/smk37 probe "$RUNNER_TEMP/package/package.fwsc" --modules "$RUNNER_TEMP/package/modules.bin" --worn --loss 0.05 2>&1 | tail -n 150 ; exit "${PIPESTATUS[0]}"
+        run: target/release/smk37 "$RUNNER_TEMP/package/package.fwsc" probe --modules "$RUNNER_TEMP/package/modules.bin" --worn --loss 0.05 2>&1 | tail -n 150 ; exit "${PIPESTATUS[0]}"

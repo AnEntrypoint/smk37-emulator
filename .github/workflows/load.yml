@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['crates/fm1-core/src/timing.rs', 'crates/smk37-live/src/bin/load.rs', '.github/workflows/load.yml']
+    paths: ['crates/fm1-core/src/timing.rs', 'crates/smk37-live/examples/meters.rs', '.github/workflows/load.yml']
 concurrency: {group: load, cancel-in-progress: true}
 permissions: {contents: read}
 jobs:
@@ -14,14 +14,14 @@ jobs:
     env: {GH_TOKEN: '${{ github.token }}'}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-      - run: cargo build --release --locked -p smk37-live
+      - run: cargo build --release --locked -p smk37-live --example meters
       - run: |
           mkdir packages && cd packages
           gh release download v1.7.0 -R hugelton/Felucca -p 'felucca-1.7.0.fwsc' -O felucca.fwsc
           gh release download v1.4 -R illuminus5/skiff -p 'skiff-1.4-smk37.fwsc' -O skiff-pro.fwsc
           gh release download v1.4 -R illuminus5/skiff -p 'skiff-1.4-smk37-elite.fwsc' -O skiff-elite.fwsc
       - run: |
-          measure() { timeout 3000 target/release/load "$2" "$3" 3 > "$1.txt" 2>&1 || echo "failed" >> "$1.txt"; }
+          measure() { timeout 3000 target/release/examples/meters "$2" "$3" 3 > "$1.txt" 2>&1 || echo "failed" >> "$1.txt"; }
           measure felucca-8-notes packages/felucca.fwsc 8 &
           measure felucca-4-notes packages/felucca.fwsc 4 &
           measure skiff-pro-8-notes packages/skiff-pro.fwsc 8 &

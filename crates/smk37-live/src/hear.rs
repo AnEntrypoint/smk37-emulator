@@ -1,0 +1,287 @@
+pub const RATE: f32 = 44117.65;
+const FRAME: usize = 441;
+
+#[derive(Clone, Default)]
+pub struct Sound(pub Vec<f32>);
+
+fn db(energy: f32) -> f32 { 10.0 * (energy + 1e-12).log10() }
+
+fn transform(re: &mut [f32], im: &mut [f32]) {
+    let n = re.len();
+    let mut j = 0;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while j & bit != 0 { j ^= bit; bit >>= 1; }
+        j |= bit;
+        if i < j { re.swap(i, j); im.swap(i, j); }
+    }
+    let mut size = 2;
+    while size <= n {
+        let step = -2.0 * std::f64::consts::PI / size as f64;
+        for k in 0..size / 2 {
+            let (sin, cos) = (step * k as f64).sin_cos();
+            let (sin, cos) = (sin as f32, cos as f32);
+            for start in (k..n).step_by(size) {
+                let other = start + size / 2;
+                let (r, i) = (re[other] * cos - im[other] * sin, re[other] * sin + im[other] * cos);
+                re[other] = re[start] - r;
+                im[other] = im[start] - i;
+                re[start] += r;
+                im[start] += i;
+            }
+        }
+        size *= 2;
+    }
+}
+
+fn spectrum(from: &[f32], size: usize) -> Vec<f32> {
+    let taken = from.len().min(size).max(1);
+    let mut re = vec![0.0; size];
+    let mut im = vec![0.0; size];
+    for (i, s) in from.iter().take(size).enumerate() {
+        re[i] = s * (0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / taken as f32).cos());
+    }
+    transform(&mut re, &mut im);
+    (0..size / 2).map(|i| re[i] * re[i] + im[i] * im[i]).collect()
+}
+
+fn bands(from: &[f32]) -> Vec<f32> {
+    let power = spectrum(from, 1024);
+    (0..24).map(|b| {
+        let edge = |b: i32| 40.0 * 400f32.powf(b as f32 / 24.0);
+        let low = (edge(b) * 1024.0 / RATE) as usize;
+        let high = ((edge(b + 1) * 1024.0 / RATE) as usize).max(low + 1);
+        power[low..high.min(512)].iter().sum::<f32>()
+    }).collect()
+}
+
+impl Sound {
+    pub fn stereo(from: &[i16]) -> Sound { Sound(from.chunks_exact(2).map(|s| (s[0] as f32 + s[1] as f32) / 65536.0).collect()) }
+    pub fn part(&self, from_ms: f32, to_ms: f32) -> Sound {
+        let at = |ms: f32| ((ms * RATE / 1000.0) as usize).min(self.0.len());
+        Sound(self.0[at(from_ms)..at(to_ms).max(at(from_ms))].to_vec())
+    }
+    pub fn loudness(&self) -> f32 { db(self.0.iter().map(|s| s * s).sum::<f32>() / self.0.len().max(1) as f32) }
+    pub fn peak(&self) -> f32 { self.0.iter().fold(0.0, |p, s| p.max(s.abs())) }
+    pub fn silent(&self) -> bool { self.loudness() < -66.0 }
+    fn power(&self) -> (Vec<f32>, f32) {
+        let size = self.0.len().next_power_of_two().clamp(8192, 65536);
+        (spectrum(&self.0, size), RATE / size as f32)
+    }
+    pub fn brightness(&self) -> f32 {
+        let (power, width) = self.power();
+        let sum: f32 = power.iter().skip(1).sum();
+        (power.iter().enumerate().skip(1).map(|(i, p)| p * (i as f32 * width).log2()).sum::<f32>() / (sum + 1e-12)).exp2()
+    }
+    pub fn lows(&self) -> f32 {
+        let (power, width) = self.power();
+        let edge = (200.0 / width) as usize;
+        db(power[1..edge].iter().sum::<f32>()) - db(power[edge..].iter().sum::<f32>())
+    }
+    pub fn pitch(&self) -> Option<f32> {
+        let x = &self.0[..self.0.len().min(13230)];
+        let size = (2 * x.len()).next_power_of_two();
+        let (mut re, mut im) = (vec![0.0; size], vec![0.0; size]);
+        re[..x.len()].copy_from_slice(x);
+        transform(&mut re, &mut im);
+        for i in 0..size { re[i] = re[i] * re[i] + im[i] * im[i]; im[i] = 0.0; }
+        transform(&mut re, &mut im);
+        let both: Vec<f32> = std::iter::once(0.0).chain(x.iter().scan(0.0, |s, v| { *s += v * v; Some(*s) })).collect();
+        let all = both[x.len()];
+        let like: Vec<f32> = (0..x.len() * 3 / 4).map(|lag| 2.0 * re[lag] / size as f32 / (both[x.len() - lag] + all - both[lag] + 1e-9)).collect();
+        let start = like.iter().position(|v| *v < 0.0)?;
+        let best = like[start..].iter().cloned().fold(0.0, f32::max);
+        if best < 0.5 { return None; }
+        let lag = (start.max(1)..like.len() - 1).find(|&l| like[l] > 0.92 * best && like[l] >= like[l - 1] && like[l] >= like[l + 1])?;
+        let (a, b, c) = (like[lag - 1], like[lag], like[lag + 1]);
+        let shift = if (a - 2.0 * b + c).abs() > 1e-9 { 0.5 * (a - c) / (a - 2.0 * b + c) } else { 0.0 };
+        Some(RATE / (lag as f32 + shift))
+    }
+    pub fn has_tone(&self, hz: f32) -> bool {
+        if hz < 100.0 {
+            let length = self.0.len() as f32 * 1000.0 / RATE;
+            return (0..).map(|i| i as f32 * 50.0).take_while(|at| at + 200.0 <= length + 1.0)
+                .any(|at| { let s = self.part(at, at + 200.0); !s.silent() && s.pitch().map_or(false, |p| cents(p, hz).abs() < 40.0) });
+        }
+        let (power, width) = self.power();
+        let near = |hz: f32, share: f32| -> f32 {
+            let (low, high) = ((hz * (1.0 - share) / width) as usize, (hz * (1.0 + share) / width).ceil() as usize);
+            power[low.max(1)..=high.min(power.len() - 1)].iter().cloned().fold(0.0, f32::max)
+        };
+        let loudest = power.iter().skip(1).cloned().fold(0.0, f32::max);
+        let around = near(hz * 0.944, 0.012).max(near(hz * 1.059, 0.012));
+        let tone = near(hz, 0.012);
+        tone > loudest * 1e-4 && tone > around * 4.0
+    }
+    pub fn onsets(&self) -> Vec<f32> {
+        let frames: Vec<Vec<f32>> = self.0.chunks(FRAME / 2).map(|_| vec![]).collect();
+        let count = frames.len().saturating_sub(4);
+        let step = FRAME / 2;
+        let spread: Vec<Vec<f32>> = (0..count).map(|i| bands(&self.0[i * step..(i * step + 2 * FRAME).min(self.0.len())])).collect();
+        let loudest = spread.iter().flatten().cloned().fold(0.0, f32::max);
+        let rise: Vec<f32> = (0..count).map(|i| {
+            let quiet = vec![0.0; 24];
+            let before = if i >= 3 { &spread[i - 3] } else { &quiet };
+            spread[i].iter().zip(before).map(|(now, then)| {
+                let floor = loudest * 1e-4;
+                (db(now + floor) - db(then + floor)).max(0.0)
+            }).sum::<f32>() / 24.0
+        }).collect();
+        let mut found: Vec<f32> = vec![];
+        for i in 0..count {
+            let window = &rise[i.saturating_sub(6)..(i + 7).min(count)];
+            if rise[i] < 2.5 || window.iter().any(|v| *v > rise[i]) { continue; }
+            let first = (i.saturating_sub(5)..=i).find(|&k| rise[k] > 0.35 * rise[i]).unwrap_or(i);
+            let at = ((first * step + 2 * FRAME) as f32 - FRAME as f32 * 0.6) * 1000.0 / RATE;
+            let at = if first == 0 { 0.0 } else { at };
+            if found.last().map_or(true, |last| at - last > 25.0) { found.push(at); }
+        }
+        found
+    }
+    fn mark(&self, at_ms: f32) -> Vec<f32> {
+        let then = bands(&self.part((at_ms - 15.0).max(0.0), at_ms.max(1.0)).0);
+        let blank = at_ms < 5.0;
+        (0..5).flat_map(|k| {
+            let now = bands(&self.part(at_ms + 12.0 * k as f32, at_ms + 12.0 * k as f32 + 20.0).0);
+            now.iter().zip(&then).map(|(n, t)| (n - if blank { 0.0 } else { *t }).max(0.0).sqrt()).collect::<Vec<_>>()
+        }).collect()
+    }
+    pub fn onsets_like(&self, one: &Sound) -> Vec<f32> {
+        let start = one.onsets().first().cloned().unwrap_or(0.0);
+        let pattern = one.mark(start);
+        let size = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>().sqrt() + 1e-9;
+        self.onsets().into_iter().filter(|&at| {
+            let mark = self.mark(at);
+            let strong: Vec<usize> = (0..pattern.len()).filter(|&i| pattern[i] > 0.2 * pattern.iter().cloned().fold(0.0, f32::max)).collect();
+            let (a, b): (Vec<f32>, Vec<f32>) = strong.iter().map(|&i| (mark[i], pattern[i])).unzip();
+            let scale = a.iter().zip(&b).map(|(x, y)| x * y).sum::<f32>() / (size(&b) * size(&b));
+            let alike = a.iter().zip(&b).map(|(x, y)| x * y).sum::<f32>() / (size(&a) * size(&b));
+            alike > 0.8 && scale > 0.2
+        }).collect()
+    }
+    pub fn far_from(&self, other: &Sound) -> f32 {
+        let shape = |s: &Sound| -> Vec<f32> {
+            let parts: Vec<Vec<f32>> = s.0.chunks(4096).map(bands).collect();
+            (0..24).map(|b| db(parts.iter().map(|p| p[b]).sum::<f32>() / parts.len().max(1) as f32 + 1e-7)).collect()
+        };
+        shape(self).iter().zip(shape(other)).map(|(a, b)| (a - b).abs()).sum::<f32>() / 24.0
+    }
+    pub fn movement(&self) -> f32 {
+        let steps: Vec<f32> = self.0.chunks(2205).map(|c| Sound(c.to_vec()).loudness().max(-80.0)).collect();
+        let mean = steps.iter().sum::<f32>() / steps.len().max(1) as f32;
+        (steps.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / steps.len().max(1) as f32).sqrt()
+    }
+    pub fn colour_moves(&self) -> f32 {
+        let steps: Vec<f32> = self.0.chunks_exact(8192).map(|c| Sound(c.to_vec())).filter(|s| !s.silent()).map(|s| s.brightness().log2()).collect();
+        steps.iter().cloned().fold(f32::MIN, f32::max) - steps.iter().cloned().fold(f32::MAX, f32::min)
+    }
+}
+
+pub fn every(found: &[f32], count: usize, gap: f32) -> bool {
+    if found.len() < count || found.len() > count + 1 { return false; }
+    let first = found[0];
+    first < gap + 10.0 && found.iter().enumerate().all(|(i, at)| (at - first - gap * i as f32).abs() <= 10.0)
+}
+
+pub fn at_places(found: &[f32], places: &[f32]) -> bool { places.iter().all(|p| found.iter().any(|f| (f - p).abs() <= 12.0)) }
+
+pub fn cents(a: f32, b: f32) -> f32 { 1200.0 * (a / b).log2() }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn blank(ms: f32) -> Sound { Sound(vec![0.0; (ms * RATE / 1000.0) as usize]) }
+    fn add(to: &mut Sound, at_ms: f32, what: &Sound) {
+        let at = (at_ms * RATE / 1000.0) as usize;
+        for (i, s) in what.0.iter().enumerate() { if let Some(t) = to.0.get_mut(at + i) { *t += s; } }
+    }
+    fn saw(hz: f32, ms: f32, size: f32, harmonics: usize) -> Sound {
+        let mut s = blank(ms);
+        for (i, v) in s.0.iter_mut().enumerate() {
+            let t = i as f32 / RATE;
+            for h in 1..=harmonics { *v += size * (std::f32::consts::TAU * hz * h as f32 * t).sin() / h as f32; }
+        }
+        s
+    }
+    fn kick() -> Sound {
+        let mut s = blank(250.0);
+        let mut turn = 0.0;
+        for (i, v) in s.0.iter_mut().enumerate() {
+            let t = i as f32 / RATE;
+            turn += (50.0 + 150.0 * (-t * 60.0).exp()) / RATE;
+            *v = 0.6 * (-t * 14.0).exp() * (std::f32::consts::TAU * turn).sin();
+        }
+        s
+    }
+    fn hat(seed: u32) -> Sound {
+        let (mut s, mut r, mut last) = (blank(60.0), seed, 0.0);
+        for (i, v) in s.0.iter_mut().enumerate() {
+            r = r.wrapping_mul(1664525).wrapping_add(1013904223);
+            let noise = (r >> 16) as f32 / 32768.0 - 1.0;
+            *v = 0.25 * (noise - last) * (-(i as f32) / RATE * 90.0).exp();
+            last = noise;
+        }
+        s
+    }
+
+    #[test]
+    fn pitches_are_right_to_a_few_cents() {
+        for key in 24..85 {
+            let hz = 440.0 * 2f32.powf((key - 69) as f32 / 12.0);
+            let heard = saw(hz, 400.0, 0.2, 12).pitch().unwrap();
+            assert!(cents(heard, hz).abs() < 15.0, "{hz} heard as {heard}");
+        }
+        assert!(hat(5).pitch().is_none());
+    }
+
+    #[test]
+    fn a_beat_is_found_under_a_bass() {
+        let mut s = blank(2000.0);
+        for i in 0..4 { add(&mut s, 60.0 + 500.0 * i as f32, &kick()); }
+        assert!(every(&s.onsets(), 4, 500.0), "{:?}", s.onsets());
+        for i in 0..8 { add(&mut s, 60.0 + 250.0 * i as f32, &hat(i)); }
+        assert!(every(&s.onsets_like(&kick()), 4, 500.0), "{:?}", s.onsets_like(&kick()));
+        assert!(every(&s.onsets_like(&hat(77)), 8, 250.0), "{:?}", s.onsets_like(&hat(77)));
+        add(&mut s, 0.0, &saw(65.4, 2000.0, 0.05, 6));
+        assert!(every(&s.onsets_like(&kick()), 4, 500.0), "{:?}", s.onsets_like(&kick()));
+    }
+
+    #[test]
+    fn a_missing_hit_or_a_late_hit_is_noticed() {
+        let mut s = blank(2000.0);
+        for i in [0, 1, 3] { add(&mut s, 60.0 + 500.0 * i as f32, &kick()); }
+        assert!(!every(&s.onsets(), 4, 500.0));
+        add(&mut s, 1085.0, &kick());
+        assert!(!every(&s.onsets(), 4, 500.0));
+    }
+
+    #[test]
+    fn tones_of_a_chord() {
+        let mut s = blank(600.0);
+        for hz in [130.8, 155.6, 196.0] { add(&mut s, 0.0, &saw(hz, 600.0, 0.1, 8)); }
+        for hz in [130.8, 155.6, 196.0] { assert!(s.has_tone(hz), "{hz}"); }
+        for hz in [146.8, 164.8, 174.6, 220.0] { assert!(!s.has_tone(hz), "{hz}"); }
+    }
+
+    #[test]
+    fn a_bass_line_is_found_between_kicks() {
+        let mut s = blank(2000.0);
+        for i in 0..4 {
+            add(&mut s, 500.0 * i as f32, &kick());
+            add(&mut s, 200.0 + 500.0 * i as f32, &saw(32.7, 250.0, 0.2, 12));
+        }
+        assert!(s.has_tone(32.7));
+        assert!(!s.has_tone(65.4) && !s.has_tone(36.7));
+    }
+
+    #[test]
+    fn colour_and_loudness_go_the_right_way() {
+        let (dull, sharp) = (saw(110.0, 500.0, 0.1, 2), saw(110.0, 500.0, 0.1, 40));
+        assert!(sharp.brightness() > dull.brightness() * 1.05);
+        assert!(saw(110.0, 500.0, 0.2, 2).loudness() - dull.loudness() > 5.5);
+        assert!(saw(800.0, 500.0, 0.1, 4).lows() < dull.lows() - 6.0);
+        assert!(blank(300.0).silent() && !dull.silent());
+        assert!(dull.far_from(&dull) < 0.5 && dull.far_from(&sharp) > 3.0);
+    }
+}

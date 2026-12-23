@@ -10,7 +10,7 @@ KO_AUDIO_CORE=2 KO_USER_CORE=3 setsid sh mc-420/tools/ko-sync/run.sh "$here/meet
 sleep 8
 (sleep $((SECONDS_TOGETHER / 2 + 10)); python3 -I "$(dirname "$0")/ask_status.py" 14445 > meeting/status.json) &
 status=0
-LAB_TOKEN=$(cat "$here/meeting/run/remote-token") meeting/smk37 meet meeting/package.fwsc --modules meeting/modules.bin --mc420 127.0.0.1:9402 --seconds "$SECONDS_TOGETHER" || status=$?
+LAB_TOKEN=$(cat "$here/meeting/run/remote-token") meeting/smk37 meeting/package.fwsc link --modules meeting/modules.bin --mc420 127.0.0.1:9402 --seconds "$SECONDS_TOGETHER" || status=$?
 rm -f "$here/meeting/run/remote-token"
 pkill -INT -f "meeting/aloop --config" || true
 exit $status

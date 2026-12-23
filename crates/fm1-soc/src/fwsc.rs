@@ -836,10 +836,9 @@ mod tests {
         }
         let st = crate::stock_from_package(&stock_package(put(APP_AT, 0xffff_fff0)), None).unwrap();
         assert_eq!(st.entry, crate::XIP_BASE.wrapping_add(0xffff_fff0));
-        // (an image that ends below the XIP window: the SFC's plain window from its start)
         let mut soc = crate::Soc::new(64 * 1024, vec![0; 64]);
-        soc.sfc_boot(0x980f, 0x280);
-        assert_eq!(fm1_core::Bus::read32(&mut soc, 0x4030c), crate::XIP_BASE);
+        soc.sfc_boot(0x980f);
+        assert_eq!(fm1_core::Bus::read32(&mut soc, 0x40300), 1);
 
         for n in 0..good.len() {
             let _ = unpack(&good[..n]);

@@ -1,7 +1,23 @@
 pub mod bridge;
+pub mod builds;
+pub mod cases;
+pub mod hear;
 pub mod keyboard;
+pub mod load;
+pub mod meet;
 pub mod midi;
+pub mod midi_ports;
 pub mod pace;
-pub mod tie;
-pub mod page;
+pub mod partner;
+pub mod picture;
+pub mod play;
 pub mod session;
+pub mod sound_card;
+pub mod steps;
+pub mod terminal;
+pub mod tie;
+pub mod wav;
+
+pub fn reason(panic: Box<dyn std::any::Any + Send>) -> String {
+    panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "without a reason".into())
+}

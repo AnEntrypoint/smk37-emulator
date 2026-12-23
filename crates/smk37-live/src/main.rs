@@ -1,161 +1,206 @@
-use fm1_soc::central::Stage;
 use fm1_soc::reality::Reality;
 use fm1_soc::spiflash::FlashTimes;
+use serde_json::{json, Value};
+use smk37_live::builds::{self, Build};
 use smk37_live::keyboard::{flash_with_modules, Keyboard, Setup};
-use smk37_live::page::Page;
+use smk37_live::partner::StandIn;
 use smk37_live::session::Session;
-use smk37_live::tie::Way;
-use std::path::Path;
+use smk37_live::{cases, load, meet, play, steps};
+use std::path::PathBuf;
+use std::process::ExitCode;
 
-const USAGE: &str = "smk37 play <package.fwsc> [--modules file] [--flash file] [--page port] [--mc420 host:port] [--interval units] [--worn] [--strict] [--loss share]
-smk37 probe <package.fwsc> [--modules file] [--worn] [--strict] [--loss share]
-smk37 meet <package.fwsc> [--modules file] [--mc420 host:port] [--seconds n]
-The MC-420's token is read from LAB_TOKEN.";
+const HELP: &str = "smk37 [firmware] <verb> [...]
 
-struct Arguments(Vec<String>);
-impl Arguments {
-    fn has(&self, name: &str) -> bool { self.0.iter().any(|a| a == name) }
-    fn value(&self, name: &str) -> Option<&str> { self.0.iter().position(|a| a == name).and_then(|i| self.0.get(i + 1)).map(|s| s.as_str()) }
-    fn number<T: std::str::FromStr>(&self, name: &str, otherwise: T) -> T { self.value(name).and_then(|v| v.parse().ok()).unwrap_or(otherwise) }
-    fn file(&self, name: &str) -> Result<Option<Vec<u8>>, String> { self.value(name).map(read).transpose() }
+firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; without it the newest build kept here, fetched if there is none
+
+  play                 play it here: computer keys, mouse, MIDI keyboard, sound card
+      --mc420 host:port    linked to an MC-420 (its token in LAB_TOKEN)
+      --midi name          only this MIDI input    --silent   no sound    --seconds n
+  run <case>...        play cases: parts of names, name[setup], all, ready, or a .case file
+      --share n/of         one share of them       --players n
+  cases                list them
+  shot [steps]         a picture of screen and pads after the steps, or --at ms
+  listen <steps>       play steps and record; again what play recorded
+  load                 time of every part of the sound, missed blocks
+  link --mc420 a:p     link to an MC-420 and count the traffic, --seconds n
+  probe                call it over Bluetooth from a stand-in and play
+  fetch                get the newest build
+
+  --out folder  --json  --strict  --worn  --loss share  --flash file  --modules file
+exit code 0: right, 1: something is wrong, 2: it could not run";
+
+const VERBS: [&str; 10] = ["play", "run", "cases", "shot", "listen", "load", "link", "probe", "fetch", "help"];
+const TAKES_A_VALUE: [&str; 13] = ["--mc420", "--midi", "--seconds", "--share", "--players", "--at", "--out", "--loss", "--flash", "--modules", "--interval", "--cases", "--symbols"];
+const SWITCHES: [&str; 4] = ["--silent", "--json", "--strict", "--worn"];
+const PLACES_OF_THE_CASES: [&str; 2] = ["instrument/cases", "/data/workspace/smk37-instrument/instrument/cases"];
+
+struct Asked { firmware: Option<String>, verb: String, rest: Vec<String>, options: Vec<(String, String)> }
+
+impl Asked {
+    fn read(arguments: Vec<String>) -> Result<Asked, String> {
+        let (mut plain, mut options, mut all) = (vec![], vec![], arguments.into_iter());
+        while let Some(a) = all.next() {
+            if TAKES_A_VALUE.contains(&a.as_str()) { let value = all.next().ok_or_else(|| format!("{a} needs a value"))?; options.push((a, value)); }
+            else if SWITCHES.contains(&a.as_str()) { options.push((a, String::new())); }
+            else if a == "--help" || a == "-h" { plain.insert(0, "help".into()); }
+            else if a.starts_with("--") { return Err(format!("{a} is not known\n\n{HELP}")); }
+            else { plain.push(a); }
+        }
+        let at = plain.iter().take(2).position(|p| VERBS.contains(&p.as_str())).ok_or(HELP)?;
+        let rest = plain.split_off(at + 1);
+        let verb = plain.pop().unwrap_or_default();
+        Ok(Asked { firmware: plain.pop(), verb, rest, options })
+    }
+    fn has(&self, name: &str) -> bool { self.options.iter().any(|o| o.0 == name) }
+    fn value(&self, name: &str) -> Option<&str> { self.options.iter().rev().find(|o| o.0 == name).map(|o| o.1.as_str()) }
+    fn number<T: std::str::FromStr>(&self, name: &str) -> Result<Option<T>, String> { self.value(name).map(|v| v.parse().map_err(|_| format!("{name} {v} is not a number"))).transpose() }
+    fn build(&self) -> Result<Build, String> {
+        let mut build = Build::of(self.firmware.as_deref())?;
+        if let Some(path) = self.value("--symbols") { build.symbols = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?; }
+        eprintln!("{}", build.name);
+        Ok(build)
+    }
+    fn results(&self) -> PathBuf { self.value("--out").map(PathBuf::from).unwrap_or_else(|| builds::shelf().join("results")) }
+    fn setup(&self, radio: bool) -> Setup {
+        let worn = self.has("--worn");
+        Setup { strict: self.has("--strict"), reality: if worn { Reality::worn() } else { Reality::default() }, flash_times: worn.then_some(FlashTimes::TYPICAL), radio }
+    }
+    fn keyboard(&self, build: &Build, radio: bool) -> Result<Keyboard, String> {
+        let flash = match (self.value("--flash"), self.value("--modules")) {
+            (Some(path), _) => Some(read(path)?),
+            (None, Some(bundle)) => Some(flash_with_modules(&build.package, &read(bundle)?)?),
+            _ => None,
+        };
+        let mut k = Keyboard::on(&build.package, flash.as_deref(), self.setup(radio))?;
+        k.m.soc.radio.central.loss = self.number("--loss")?.unwrap_or(0.0);
+        Ok(k)
+    }
+    fn again(&self, build: &Build) -> String { format!("smk37 {}{}", build.asked_as, self.options.iter().filter(|o| matches!(o.0.as_str(), "--strict" | "--worn" | "--loss" | "--flash" | "--modules")).map(|o| format!(" {} {}", o.0, o.1)).collect::<String>().trim_end()) }
 }
 
 fn read(path: &str) -> Result<Vec<u8>, String> { std::fs::read(path).map_err(|e| format!("{path}: {e}")) }
 
-fn started(a: &Arguments) -> Result<Keyboard, String> {
-    let package = read(a.0.get(1).ok_or(USAGE)?)?;
-    let flash = match (a.value("--flash").filter(|f| Path::new(f).exists()), a.file("--modules")?) {
-        (Some(path), _) => Some(read(path)?),
-        (None, Some(bundle)) => Some(flash_with_modules(&package, &bundle)?),
-        _ => None,
-    };
-    let worn = a.has("--worn");
-    let setup = Setup {
-        strict: a.has("--strict"),
-        reality: if worn { Reality::worn() } else { Reality::default() },
-        flash_times: worn.then_some(FlashTimes::TYPICAL),
-        radio: true,
-    };
-    let mut k = Keyboard::on(&package, flash.as_deref(), setup)?;
-    k.m.soc.radio.central.loss = a.number("--loss", 0.0);
-    Ok(k)
+struct Answer { right: bool, text: String, json: Value }
+
+fn right(text: String, json: Value) -> Result<Answer, String> { Ok(Answer { right: true, text, json }) }
+
+fn shelf(asked: &Asked) -> Result<cases::Shelf, String> {
+    let folder = asked.value("--cases").map(PathBuf::from).or_else(|| PLACES_OF_THE_CASES.iter().map(PathBuf::from).find(|p| p.is_dir())).ok_or("the cases are not here: give --cases folder")?;
+    cases::Shelf::read(&folder, &asked.rest.iter().filter(|r| r.ends_with(".case")).map(PathBuf::from).collect::<Vec<_>>())
 }
 
-fn play(a: &Arguments) -> Result<(), String> {
-    let mut k = started(a)?;
-    k.wait(3000)?;
-    if let Err(why) = k.bluetooth_visible() { println!("Bluetooth stays off: {why}"); }
-    let way = a.value("--mc420").map(|address| Way {
-        address: address.into(),
-        token: std::env::var("LAB_TOKEN").unwrap_or_default(),
-        interval: a.number("--interval", 9),
-        mtu: 247,
-    });
-    let mut page = Page::open(a.number("--page", 8037))?;
-    println!("http://127.0.0.1:{}", page.port);
+fn run_cases(asked: &Asked) -> Result<Answer, String> {
+    let shelf = shelf(asked)?;
+    let mut wanted: Vec<String> = asked.rest.iter().filter(|r| !r.ends_with(".case")).cloned().collect();
+    for path in asked.rest.iter().filter(|r| r.ends_with(".case")) {
+        let text = String::from_utf8(read(path)?).map_err(|e| format!("{path}: {e}"))?;
+        wanted.extend(text.lines().filter_map(|l| l.strip_prefix("case ").map(String::from)));
+    }
+    if wanted.is_empty() { return Err("which cases? Parts of names, all, or ready; \"smk37 cases\" lists them".into()); }
+    let share = asked.value("--share").map(|s| s.split_once('/').and_then(|(n, of)| Some((n.parse().ok()?, of.parse().ok().filter(|o| *o > 0)?))).ok_or("--share is n/of")).transpose()?;
+    let build = asked.build()?;
+    let players = asked.number("--players")?.unwrap_or_else(|| if std::env::var_os("CI").is_some() { std::thread::available_parallelism().map_or(2, |n| n.get()) } else { 4 });
+    let order = cases::Order { again: asked.again(&build), build: &build, shelf: &shelf, wanted, share, players, results: asked.results(), partners: &|| Box::new(StandIn::default()), quiet: asked.has("--json") };
+    let (right, json) = cases::run(&order)?;
+    Ok(Answer { right, text: String::new(), json })
+}
+
+fn play_live(asked: &Asked) -> Result<Answer, String> {
+    let build = asked.build()?;
+    let mut k = asked.keyboard(&build, asked.value("--mc420").is_some())?;
+    let way = asked.value("--mc420").map(|a| Ok::<_, String>(meet::way(a, asked.number("--interval")?.unwrap_or(9)))).transpose()?;
+    if way.is_some() {
+        k.wait(3000);
+        k.bluetooth_visible()?;
+    }
     let mut session = Session::new(k, way);
-    loop {
-        session.step()?;
-        page.serve(&mut session);
-    }
-}
-
-fn meet(a: &Arguments) -> Result<(), String> {
-    let mut k = started(a)?;
-    k.wait(3000)?;
-    k.bluetooth_visible()?;
-    let way = Way {
-        address: a.value("--mc420").unwrap_or("127.0.0.1:9402").into(),
-        token: std::env::var("LAB_TOKEN").unwrap_or_default(),
-        interval: a.number("--interval", 9),
-        mtu: 247,
-    };
-    let seconds: u64 = a.number("--seconds", 60);
-    let mut session = Session::new(k, Some(way));
-    let began = std::time::Instant::now();
-    while !session.linked() {
-        session.step()?;
-        if began.elapsed().as_secs() > 60 { return Err(format!("no link within a minute: {}", session.trouble())); }
-    }
-    println!("linked after {:.1} s", began.elapsed().as_secs_f64());
-    let zero = session.k.microseconds();
-    let mut beat = 0;
-    while session.k.microseconds() < zero + seconds * 1_000_000 {
-        session.step()?;
-        let due = (session.k.microseconds() - zero) / 250_000;
-        if due > beat {
-            beat = due;
-            let key = 5 + (beat / 2 * 7 % 24) as u8;
-            session.k.act(fm1_soc::Action::Vel { us: 5000 });
-            session.k.act(fm1_soc::Action::Key { id: key, down: beat % 2 == 0 });
-            if beat % 8 == 0 { session.k.act(fm1_soc::Action::Enc { enc: (beat / 8 % 8) as u8, clicks: 1 }); }
-        }
-    }
+    let hands = play::play(&mut session, &play::Wishes { silent: asked.has("--silent"), midi: asked.value("--midi").map(String::from), seconds: asked.number("--seconds")? })?;
+    let folder = builds::shelf().join("sessions");
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let path = folder.join(format!("{stamp}.steps"));
+    let end = session.k.microseconds();
+    std::fs::write(&path, format!("0 record played\n{}{end} stop\n", hands.done)).map_err(|e| e.to_string())?;
     let pace = &session.pace;
-    println!("{:.0} % of real speed, {:.0} ms lost in {} slips", pace.speed * 100.0, pace.time_lost_ms, pace.slips);
-    for (way, t) in session.tie.iter().flat_map(|tie| [("keyboard to MC-420", &tie.up), ("MC-420 to keyboard", &tie.down)]) {
-        println!("{way}: {} packets, {} bytes, {:?}", t.packets, t.bytes, t.kinds);
-    }
-    println!("{:?}", session.k.m.soc.radio.counts);
-    let tie = session.tie.as_ref().ok_or("no way to an MC-420")?;
-    if !session.linked() || tie.links != 1 { return Err(format!("the link broke: {} links, {}", tie.links, session.trouble())); }
-    if tie.up.of("note") == 0 { return Err("no note left the keyboard".into()); }
-    if tie.up.of("HELLO") > 0 && tie.down.of("ANNOUNCE") == 0 { return Err("the MC-420 did not answer HELLO".into()); }
-    Ok(())
+    let again = format!("{} listen {}", asked.again(&build), path.display());
+    let text = format!("{:.0} % of real speed at the end, {:.0} ms lost in {} slips\nagain, with sound file and a picture of each of the {} noted moments:\n{again}\n", pace.speed * 100.0, pace.time_lost_ms, pace.slips, hands.notes);
+    right(text, json!({"speed": pace.speed, "lost_ms": pace.time_lost_ms, "slips": pace.slips, "again": again}))
 }
 
-fn probe(a: &Arguments) -> Result<(), String> {
-    let mut k = started(a)?;
-    k.wait(5000)?;
-    let answer = k.bluetooth_visible()?;
-    println!("Bluetooth command answered {answer:02x?}");
-    k.m.soc.radio.central.connect(9, 247);
-    let mut told = 0;
-    for _ in 0..60 {
-        k.wait(250)?;
-        let central = &k.m.soc.radio.central;
-        for line in central.history[told..].iter().take(6) { println!("  {:8.3} s {line}", k.microseconds() as f64 / 1e6); }
-        told = central.history.len();
-        if central.stage == Stage::Ready { break; }
-    }
-    println!("stage {:?}, name {:?}, {:?}", k.m.soc.radio.central.stage, k.m.soc.radio.central.name, k.m.soc.radio.counts);
-    if k.m.soc.radio.central.stage != Stage::Ready { return Err("no link".into()); }
-    k.radio_heard.clear();
-    let mut slowest = 0;
-    for key in [5u8, 12, 17, 24, 29] {
-        k.act(fm1_soc::Action::Vel { us: 5000 });
-        let pressed = k.microseconds();
-        k.act(fm1_soc::Action::Key { id: key, down: true });
-        k.wait(120)?;
-        k.act(fm1_soc::Action::Key { id: key, down: false });
-        k.wait(120)?;
-        for h in std::mem::take(&mut k.radio_heard) {
-            println!("  key {key}: {:02x?} after {} us", h.bytes, h.at_us - pressed);
-            if h.bytes.get(2).is_some_and(|b| b & 0xF0 == 0x90) { slowest = slowest.max(h.at_us - pressed); }
+fn steps_of(asked: &Asked) -> Result<Vec<steps::Step>, String> {
+    let mut all = vec![];
+    for path in &asked.rest { all.extend(steps::read(&String::from_utf8_lossy(&read(path)?)).map_err(|e| format!("{path}: {e}"))?); }
+    Ok(all)
+}
+
+fn listen(asked: &Asked) -> Result<Answer, String> {
+    let mut steps = steps_of(asked)?;
+    let build = asked.build()?;
+    if asked.verb == "shot" {
+        let last = steps.last().map_or(0, |s| s.at_us);
+        let at_us = asked.number::<u64>("--at")?.map_or(last.max(2_000_000) + 300_000, |ms| ms * 1000);
+        steps.push(steps::Step { at_us, words: vec!["picture".into(), "shot".into()] });
+        steps.sort_by_key(|s| s.at_us);
+    } else if steps.is_empty() { return Err("which steps? A file with a time in microseconds and an action in every line".into()); }
+    let mut k = asked.keyboard(&build, false)?;
+    let mut player = steps::Player::into(&asked.results());
+    let end = player.play(&mut k, &steps);
+    let heard: String = player.events.iter().map(|e| format!("{e}\n")).collect();
+    let files: String = player.files.iter().map(|f| format!("{}\n", f.display())).collect();
+    let text = format!("{heard}{files}{} missed blocks{}\n", player.starved, end.as_ref().err().map(|w| format!("\n{w}")).unwrap_or_default());
+    Ok(Answer { right: end.is_ok() && player.starved == 0, text, json: json!({"events": player.events, "files": player.files, "missed": player.starved, "halted": end.err(), "at_us": k.microseconds()}) })
+}
+
+fn answer(asked: &Asked) -> Result<Answer, String> {
+    match asked.verb.as_str() {
+        "play" => play_live(asked),
+        "run" => run_cases(asked),
+        "cases" => { let list = shelf(asked)?.list(); right(list.clone(), json!(list.lines().collect::<Vec<_>>())) }
+        "shot" | "listen" => listen(asked),
+        "load" => {
+            let sets = load::measure(&asked.build()?)?;
+            let missed = sets.iter().any(|s| s["missed"] != 0);
+            Ok(Answer { right: !missed, text: load::as_text(&sets), json: json!(sets) })
         }
+        "link" => {
+            let build = asked.build()?;
+            let way = meet::way(asked.value("--mc420").ok_or("link needs --mc420 host:port")?, asked.number("--interval")?.unwrap_or(9));
+            meet::meet(asked.keyboard(&build, true)?, way, asked.number("--seconds")?.unwrap_or(60))?;
+            right(String::new(), Value::Null)
+        }
+        "probe" => { let build = asked.build()?; meet::probe(asked.keyboard(&build, true)?)?; right(String::new(), Value::Null) }
+        "fetch" => { let build = builds::fetch_newest()?; right(format!("{}\n{}\n", build.name, build.folder.display()), json!({"build": build.name, "folder": build.folder})) }
+        _ => right(format!("{HELP}\n"), json!(HELP)),
     }
-    k.m.soc.radio.central.to_keyboard.push_back(vec![0x80, 0x80, 0x90, 60, 100]);
-    let before = k.m.soc.periph.audio.len();
-    k.wait(500)?;
-    let loudest = k.m.soc.periph.audio[before..].iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
-    println!("a note sent by radio: peak {loudest}; slowest key {slowest} us; {:?}", k.m.soc.radio.counts);
-    k.wait(20_000)?;
-    println!("20 s later: {:?}, {:?}, {:?}", k.m.soc.radio.central.stage, k.m.soc.radio.counts, k.m.soc.radio.central.history.iter().rev().take(12).collect::<Vec<_>>());
-    if slowest == 0 { return Err("no key was heard over the radio".into()); }
-    if k.m.soc.radio.central.stage != Stage::Ready { return Err("the link did not last".into()); }
-    Ok(())
 }
 
-fn main() {
-    let a = Arguments(std::env::args().skip(1).collect());
-    let done = match a.0.first().map(|s| s.as_str()) {
-        Some("play") => play(&a),
-        Some("probe") => probe(&a),
-        Some("meet") => meet(&a),
-        _ => Err(USAGE.into()),
-    };
-    if let Err(why) = done {
-        eprintln!("{why}");
-        std::process::exit(1);
+fn main() -> ExitCode {
+    std::panic::set_hook(Box::new(|_| {}));
+    let done = std::panic::catch_unwind(|| {
+        let asked = Asked::read(std::env::args().skip(1).collect())?;
+        answer(&asked).map(|a| (a, asked.has("--json")))
+    }).unwrap_or_else(|why| Err(smk37_live::reason(why)));
+    match done {
+        Ok((a, as_json)) => {
+            if as_json { println!("{}", a.json); } else { print!("{}", a.text); }
+            ExitCode::from(!a.right as u8)
+        }
+        Err(why) => { eprintln!("{why}"); ExitCode::from(2) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asked(line: &str) -> Result<Asked, String> { Asked::read(line.split(' ').map(String::from).collect()) }
+
+    #[test]
+    fn the_firmware_may_be_left_out() {
+        let a = asked("run loops --share 1/4 all").unwrap();
+        assert_eq!((a.firmware.as_deref(), a.verb.as_str(), a.rest.len(), a.value("--share")), (None, "run", 2, Some("1/4")));
+        let a = asked("some.fwsc play --silent").unwrap();
+        assert_eq!((a.firmware.as_deref(), a.verb.as_str(), a.has("--silent")), (Some("some.fwsc"), "play", true));
+        assert!(asked("--nonsense play").is_err() && asked("some.fwsc").is_err());
     }
 }

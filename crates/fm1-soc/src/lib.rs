@@ -493,17 +493,9 @@ impl Soc {
         }
     }
 
-    /// A package boot: the chip key, and SFCENC as the loader leaves it for the installed
-    /// package (decrypted up to flash `app_end`, the protected image's end, and as stored above:
-    /// CON 3, UNENC_L there, UNENC_H 0x07FFFFFF). The firmware's own window replaces it
-    /// (Felucca's fm1_flash.h: CON &= ~2, UNENC_L / _H, CON |= 2; stock 0x93000, FM1 Open
-    /// 0x73000, April OS 0x64000); a `--flash` file restored after this reads the same way.
-    pub fn sfc_boot(&mut self, key: u16, app_end: usize) {
+    pub fn sfc_boot(&mut self, key: u16) {
         self.sfc_key = Some(key);
-        // (an image that ends below the window's start: nothing decrypted, the window from its start)
-        self.write32(0x4030c, XIP_BASE.wrapping_add(app_end.saturating_sub(XIP_FLASH_OFFSET) as u32));
-        self.write32(0x40308, 0x07ff_ffff);
-        self.write32(0x40300, 3);
+        self.write32(0x40300, 1);
     }
 
     /// A saved flash chip in place of the booted one (fm1-live --flash): each 4 KiB sector that
@@ -1899,7 +1891,7 @@ mod tests {
         let key = 0x980f;
         let mut soc = Soc::new(64 * 1024, vec![0xff; 0x20000]);
         soc.xip_flash = true;
-        soc.sfc_boot(key, 0x7000);
+        soc.sfc_boot(key);
         let plain: Vec<u8> = (0..0x1000u32).map(|i| (i * 7 + 3) as u8).collect();
         let scrambled = |at: usize| -> Vec<u8> {
             let mut b = plain.clone();
@@ -1914,8 +1906,8 @@ mod tests {
         image[0x9000..0x9004].copy_from_slice(&[0x12, 0x34, 0x56, 0x78]);
         soc.restore_flash(&image);
         assert_eq!(&soc.xip[0x1000..0x2000], &plain[..], "the app area: decrypted, as the loader leaves the SFC");
-        assert_ne!(&soc.xip[0x3000..0x4000], &plain[..], "past the app area: as stored");
-        assert_eq!(soc.read32(XIP_BASE + 0x5000), 0x7856_3412);
+        assert_eq!(&soc.xip[0x3000..0x4000], &plain[..], "past the app area: decrypted too, the window is closed");
+        assert_ne!(soc.read32(XIP_BASE + 0x5000), 0x7856_3412, "plain data reads enciphered until the firmware opens the window");
         // the firmware's own window, from flash 0x8000 (as Felucca's fm1_flash.h sets it)
         let con = soc.read8(0x40300);
         soc.write8(0x40300, con & !2);

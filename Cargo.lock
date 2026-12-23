@@ -1892,8 +1892,8 @@ version = "0.1.0"
 dependencies = [
  "fm1-core",
  "fm1-soc",
+ "libc",
  "serde_json",
- "tungstenite",
 ]
 
 [[package]]

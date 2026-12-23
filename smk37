@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+shelf=${XDG_CACHE_HOME:-$HOME/.cache}/smk37/tool
+repository=AnEntrypoint/smk37-emulator
+newest() { ls -1 "$shelf" 2>/dev/null | grep -E '^[0-9]+$' | sort -n | tail -1; }
+have=$(newest || true)
+if [ -z "$have" ] || [ "${1:-}" = update ]; then
+    run=$(timeout 40 gh run list -R "$repository" -w smk37.yml -b main -s success -L 1 --json databaseId --jq '.[0].databaseId')
+    if [ -n "$run" ] && [ ! -x "$shelf/$run/smk37" ]; then
+        mkdir -p "$shelf"
+        way=$(mktemp -d "$shelf/way.XXXXXX")
+        timeout 600 gh run download "$run" -R "$repository" -n smk37-x86_64 -D "$way" || { rm -r "$way"; exit 2; }
+        chmod +x "$way/smk37"
+        mv "$way" "$shelf/$run"
+    fi
+    have=$(newest)
+fi
+if [ "${1:-}" = update ]; then echo "smk37 $have"; exit 0; fi
+exec "$shelf/$have/smk37" "$@"
