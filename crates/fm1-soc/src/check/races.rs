@@ -66,7 +66,7 @@ pub struct Races {
 
 impl Races {
     pub fn new(space: Space) -> Races {
-        let (bytes, words) = (space.len(), space.len() / 4 + 1);
+        let bytes = space.len();
         Races {
             space,
             both_run: false,
@@ -76,12 +76,12 @@ impl Races {
             latches: [[0; 2]; 8],
             written: vec![0; bytes],
             read: [vec![0; bytes], vec![0; bytes]],
-            written_from: vec![0; words],
-            read_from: [vec![0; words], vec![0; words]],
+            written_from: vec![0; bytes],
+            read_from: [vec![0; bytes], vec![0; bytes]],
             origins: [[Origin::default(); 16]; 2],
             last_unseen: [None; 2],
-            handler_writes: [vec![0; words], vec![0; words]],
-            handler_writes_from: [vec![0; words], vec![0; words]],
+            handler_writes: [vec![0; bytes], vec![0; bytes]],
+            handler_writes_from: [vec![0; bytes], vec![0; bytes]],
             open_changes: Default::default(),
         }
     }
@@ -172,7 +172,7 @@ impl Races {
                     b.activation == unit.activation && b.address & !3 != address & !3
                         && if object.is_some() { b.object == object } else { b.address.abs_diff(address) <= SAME_RECORD_WITHIN }
                 });
-                let other_pc = self.written_from[from / 4];
+                let other_pc = self.written_from[from];
                 trouble = Some(if torn {
                     Trouble { kind: Kind::SharedData, address, other_pc, text: format!("core {core} reads several words here that core {other} was still writing, nothing orders the two") }
                 } else {
@@ -180,14 +180,15 @@ impl Races {
                 });
             }
             let stamp = self.clock[core][core];
-            self.read[core][span].fill(stamp);
-            self.read_from[core][from / 4] = unit.pc;
+            self.read[core][span.clone()].fill(stamp);
+            self.read_from[core][span].fill(unit.pc);
         }
         self.origin_of_load(unit, Origin { address, unseen, open: unit.open, pc: unit.pc });
         trouble
     }
 
     fn origin_of_load(&mut self, unit: &Unit, origin: Origin) {
+        if unit.here.writes == 0 { return; }
         for (r, o) in self.origins[unit.core].iter_mut().enumerate() {
             if unit.here.writes >> r & 1 != 0 { *o = if unit.here.reads >> r & 1 == 0 { origin } else { Origin::default() }; }
         }
@@ -215,14 +216,14 @@ impl Races {
         let Some(from) = self.space.spot(address).filter(|_| !private) else { return vec![] };
         let (core, other) = (unit.core, 1 - unit.core);
         let changed_from = self.changed_from(unit, address, loaded_here);
-        let mut troubles = self.against_handlers(unit, address, from / 4, changed_from);
+        let mut troubles = self.against_handlers(unit, address, from..(from + size as usize).min(self.written.len()), changed_from);
         if !self.both_run { return troubles; }
         if let Some(lock) = self.is_byte_lock(address) {
             if !unit.here.takes_byte_lock { self.byte_locks[lock].1 = self.release(core); }
             return troubles;
         }
         let span = from..(from + size as usize).min(self.written.len());
-        let other_pc = self.written_from[from / 4];
+        let other_pc = self.written_from[from];
         if changed_from.is_some_and(|o| o.unseen) || loaded_here && unseen_here {
             let text = format!("both cores change this by reading and writing it back, with no lock: a change of core {other} can be lost");
             troubles.push(Trouble { kind: Kind::Race, address, other_pc, text });
@@ -231,16 +232,16 @@ impl Races {
             troubles.push(Trouble { kind: Kind::Race, address, other_pc, text });
         } else if changes_value && span.clone().any(|spot| self.read[other][spot] > self.clock[core][other]) {
             let text = format!("core {core} writes what core {other} reads, with no lock or interrupt between them");
-            troubles.push(Trouble { kind: Kind::SharedFlag, address, other_pc: self.read_from[other][from / 4], text });
+            troubles.push(Trouble { kind: Kind::SharedFlag, address, other_pc: self.read_from[other][from], text });
         }
         let stamp = self.clock[core][core] << 1 | core as u64;
-        self.written[span].fill(stamp);
-        self.written_from[from / 4] = unit.pc;
+        self.written[span.clone()].fill(stamp);
+        self.written_from[span.clone()].fill(unit.pc);
         self.clock[core][core] += 1;
         troubles
     }
 
-    fn against_handlers(&mut self, unit: &Unit, address: u32, word: usize, changed_from: Option<Origin>) -> Vec<Trouble> {
+    fn against_handlers(&mut self, unit: &Unit, address: u32, bytes: std::ops::Range<usize>, changed_from: Option<Origin>) -> Vec<Trouble> {
         let core = unit.core;
         let text = |low: u8, high: u8| {
             let who = if low == 0 { "the main code".to_string() } else { format!("the interrupt level {}", low - 1) };
@@ -248,19 +249,20 @@ impl Races {
         };
         let mut troubles = vec![];
         if unit.level > 0 {
-            self.handler_writes[core][word] |= 1 << (unit.level - 1).min(7);
-            self.handler_writes_from[core][word] = unit.pc;
-            if let Some(clash) = self.open_changes[core].get(&word).copied().filter(|c| c.level < unit.level) {
+            for level in &mut self.handler_writes[core][bytes.clone()] { *level |= 1 << (unit.level - 1).min(7); }
+            self.handler_writes_from[core][bytes.clone()].fill(unit.pc);
+            if let Some(clash) = bytes.clone().find_map(|b| self.open_changes[core].get(&b).copied().filter(|c| c.level < unit.level)) {
                 troubles.push(Trouble { kind: Kind::LostUpdate, address, other_pc: clash.pc, text: text(clash.level, unit.level - 1) });
             }
         }
         if changed_from.is_some_and(|o| o.address != 0 && o.pc != unit.pc && (o.open || unit.open)) {
-            let above = self.handler_writes[core][word] >> unit.level.min(7);
-            if above != 0 {
+            let above = |b: usize| self.handler_writes[core][b] >> unit.level.min(7);
+            if let Some(byte) = bytes.clone().find(|&b| above(b) != 0) {
+                let above = above(byte);
                 let high = unit.level + above.trailing_zeros() as u8;
-                troubles.push(Trouble { kind: Kind::LostUpdate, address, other_pc: self.handler_writes_from[core][word], text: text(unit.level, high) });
+                troubles.push(Trouble { kind: Kind::LostUpdate, address, other_pc: self.handler_writes_from[core][byte], text: text(unit.level, high) });
             }
-            self.open_changes[core].entry(word).or_insert(Clash { level: unit.level, pc: unit.pc });
+            for b in bytes { self.open_changes[core].entry(b).or_insert(Clash { level: unit.level, pc: unit.pc }); }
         }
         troubles
     }

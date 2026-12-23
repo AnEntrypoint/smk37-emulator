@@ -22,6 +22,9 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/package"
           gh release download v1.7.0 -R hugelton/Felucca -p 'felucca-1.7.0.fwsc' -O "$RUNNER_TEMP/package/felucca.fwsc"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/package/melodee.fwsc" https://github.com/keremimo/melodee/releases/download/v2.0.0-beta.1/melodee-smk37-elite-2.0.0-beta.1.fwsc
           timeout 1500 target/release/examples/checked "$RUNNER_TEMP/package/felucca.fwsc" 4000
+      - if: always()
+        run: timeout 1500 target/release/examples/checked "$RUNNER_TEMP/package/melodee.fwsc" 6000
       - if: always()
         run: timeout 1200 target/release/examples/checked "$RUNNER_TEMP/package/felucca.fwsc" 4000 7

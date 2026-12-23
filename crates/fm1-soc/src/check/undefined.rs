@@ -13,12 +13,14 @@ pub struct Verdict {
     pub match_only: bool,
     pub words: [u32; WORDS],
     pub stores: Vec<u32>,
+    pub from: Option<u32>,
 }
 
 pub struct Undefined {
     pub space: Space,
     pub bits: Vec<u8>,
     words: [[u32; WORDS]; 2],
+    from: [[Option<u32>; WORDS]; 2],
     alive: [bool; 2],
     loads: Vec<(Access, u32)>,
     fills: Vec<(u32, bool)>,
@@ -26,7 +28,7 @@ pub struct Undefined {
 
 impl Undefined {
     pub fn new(space: Space) -> Undefined {
-        Undefined { space, bits: vec![0xFF; space.len()], words: [[0; WORDS]; 2], alive: [false; 2], loads: vec![], fills: vec![] }
+        Undefined { space, bits: vec![0xFF; space.len()], words: [[0; WORDS]; 2], from: [[None; WORDS]; 2], alive: [false; 2], loads: vec![], fills: vec![] }
     }
 
     pub fn lose_all(&mut self) {
@@ -81,7 +83,8 @@ impl Undefined {
             for a in seen.accesses.iter().filter(|a| a.write) { self.define(a.address, a.size); }
             return None;
         }
-        let verdict = self.vary(core, cpu, bus, before, here, seen);
+        let mut verdict = self.vary(core, cpu, bus, before, here, seen);
+        verdict.from = self.loads.iter().find(|(_, mask)| *mask != 0).map(|(a, _)| a.address).or_else(|| self.origin(core, here));
         let unclear = verdict.address || verdict.branch;
         if unclear {
             for i in 0..self.loads.len() {
@@ -92,6 +95,10 @@ impl Undefined {
         for (a, &mask) in seen.accesses.iter().filter(|a| a.write).zip(&verdict.stores) {
             self.set_mask(a.address, a.size, if unclear { 0 } else { mask });
         }
+        for w in 0..WORDS {
+            let written = w >= REGISTERS || !here.registers_known || here.writes >> w & 1 != 0;
+            if verdict.words[w] != 0 && (written || self.words[core][w] == 0) { self.from[core][w] = verdict.from; }
+        }
         self.words[core] = verdict.words;
         if unclear {
             for r in 0..REGISTERS {
@@ -101,6 +108,12 @@ impl Undefined {
         }
         self.alive[core] = self.words[core].iter().any(|&w| w != 0);
         Some(verdict)
+    }
+
+    fn origin(&self, core: usize, here: &Here) -> Option<u32> {
+        let undefined = |w: &usize| self.words[core][*w] != 0;
+        let touched = (0..REGISTERS).filter(|r| !here.registers_known || here.reads >> r & 1 != 0);
+        touched.chain(REGISTERS..WORDS).find(undefined).and_then(|w| self.from[core][w])
     }
 
     fn choose_fills<B: Bus>(&mut self, cpu: &mut Cpu, bus: &mut B, before: &Frozen, here: &Here) {

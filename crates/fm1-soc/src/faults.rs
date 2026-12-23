@@ -191,7 +191,7 @@ impl Faults {
         for (n, ram) in [&mut soc.ram, &mut soc.ovl, &mut soc.sram2].into_iter().enumerate() {
             let bytes: Vec<u8> = (0..ram.len().div_ceil(8) as u64).flat_map(|i| mix(noise ^ n as u64, i).to_le_bytes()).take(ram.len()).collect();
             ram.load(0, &bytes);
-            ram.logged();
+            ram.logged().for_each(drop);
         }
         soc.reset_req = Some(0);
         soc.periph.next_due = 0;
@@ -249,7 +249,7 @@ mod tests {
     use crate::{RAM_BASE, XIP_BASE};
     use fm1_core::Bus;
 
-    fn resting() -> Machine { Machine::from_image([0x20, 0x00].repeat(1 << 18), XIP_BASE, &Options::default()) }
+    fn resting() -> Machine { Machine::from_image([0xf7, 0x9f].repeat(1 << 18), XIP_BASE, &Options::default()) }
 
     fn command(soc: &mut Soc, bytes: &[u8]) {
         soc.write32(0x500c0, 0);

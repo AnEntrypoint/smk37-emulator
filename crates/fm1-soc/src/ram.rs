@@ -28,8 +28,8 @@ impl Ram {
         self.log = Some(Vec::new());
     }
 
-    pub(crate) fn logged(&mut self) -> Vec<(u32, u32)> {
-        self.log.as_mut().map_or(Vec::new(), std::mem::take)
+    pub(crate) fn logged(&mut self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.log.iter_mut().flat_map(|log| log.drain(..))
     }
 
     #[cold]

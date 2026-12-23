@@ -33,8 +33,10 @@ const INSTRUCTIONS_A_TURN: u32 = 32;
 const MOST_FINDINGS: usize = 4000;
 const LOADED_PIECES_LIE_WITHIN: usize = 256;
 const BOOT_PARAMETER_BYTES: u32 = 0x80;
+const FLASH_WINDOW: Range<u32> = 0x0200_0000..0x0400_0000;
 const ONE_FRAME_AT_MOST: u32 = 0x1000;
 const STORE_SITES: usize = 4096;
+const KNOWN_CODE: usize = 1 << 14;
 const LONGEST_CORE_1_TURN: u64 = 1 << 20;
 const ENABLES: [Range<u32>; 2] = [0x1EEF100..0x1EEF180, 0x1EEF300..0x1EEF380];
 const REGISTER_WINDOWS: [Range<u32>; 3] = [0x1_0000..0x6_0000, 0x1EE_0000..0x1EF_0000, 0x1EF_0000..0x1F0_0000];
@@ -168,6 +170,7 @@ pub(crate) struct Checker {
     at: [Option<u32>; 2],
     core_1_debt: u64,
     resets: u32,
+    known_code: Vec<(u32, Here)>,
 }
 
 impl Machine {
@@ -250,6 +253,7 @@ impl Checker {
             at: [None; 2],
             core_1_debt: 0,
             resets: soc.resets,
+            known_code: vec![(0, Here::default()); KNOWN_CODE],
         };
         checker.know_loaded();
         for core in 0..2 { checker.find_highest_enabled(core, soc); }
@@ -446,10 +450,15 @@ impl Checker {
         let pc = cpu.pc;
         self.at[core] = Some(pc);
         self.place_of_code(core, pc, bus.soc());
-        let here = match cpu.here(bus) {
-            Ok(here) => here,
-            Err(e) => return Err(self.halted(format!("core {core}: {e:?} at pc {pc:#010x}"))),
+        let place = (pc >> 1) as usize % KNOWN_CODE;
+        let here = match self.known_code[place] {
+            (known, here) if known == pc && FLASH_WINDOW.contains(&pc) => here,
+            _ => match cpu.here(bus) {
+                Ok(here) => here,
+                Err(e) => return Err(self.halted(format!("core {core}: {e:?} at pc {pc:#010x}"))),
+            },
         };
+        self.known_code[place] = (pc, here);
         let before = cpu.freeze();
         let was_enabled = cpu.globally_enabled();        let open = cpu.interrupts_open();
         let level = cpu.irq_levels.last().map_or(0, |l| l + 1);
@@ -497,9 +506,8 @@ impl Checker {
     fn note_transfers(&mut self, soc: &mut Soc, seen: &Seen) {
         let own = |address: u32, size: u32| seen.accesses.iter().any(|a| a.write && address < a.end() && a.address < address.wrapping_add(size));
         for (ram, base) in [(&mut soc.ram, RAM_BASE), (&mut soc.ovl, crate::OVL_BASE), (&mut soc.sram2, crate::SRAM2_BASE)] {
-            for (offset, size) in ram.logged() {
+            for (offset, size) in ram.logged().filter(|&(offset, size)| !own(base + offset, size)) {
                 let address = base + offset;
-                if own(address, size) { continue; }
                 self.undefined.define(address, size);
                 let span = self.space.span(address, size);
                 self.settled[span].fill(true);
@@ -601,7 +609,7 @@ impl Checker {
     }
 
     fn judge(&mut self, core: usize, pc: u32, verdict: undefined::Verdict, seen: &Seen, soc: &Soc) {
-        let source = seen.accesses.iter().find(|a| !a.write).map_or(pc, |a| a.address);
+        let source = verdict.from.unwrap_or(pc);
         if verdict.address {
             self.report(soc, Kind::UndefinedAddress, core, pc, source, pc, "an address depends on memory never written since power came on, or on a dead stack frame".into());
         }

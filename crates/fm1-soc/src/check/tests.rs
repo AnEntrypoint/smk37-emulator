@@ -75,8 +75,8 @@ fn an_address_from_memory_never_written_is_found_and_a_written_one_is_not() {
 fn copying_memory_never_written_is_no_finding_but_deciding_on_the_copy_is() {
     let copy = [set(0, DATA), set(3, DATA + 64), load(2, 0), store(3, 2), load(2, 3)];
     assert_eq!(kinds_of(&copy, Checks::default()), []);
-    let decide = [copy.concat(), skip_if_bit_5_of_r2()];
-    assert_eq!(kinds_of(&decide, Checks::default()), [Kind::UndefinedBranch]);
+    let (kinds, m) = look(simple(&[copy.concat(), skip_if_bit_5_of_r2()]), Checks::default(), 60);
+    assert_eq!((kinds, m.findings()[0].address), (vec![Kind::UndefinedBranch], DATA + 64));
 }
 
 #[test]
@@ -236,6 +236,20 @@ fn counted_in_both(guarded: bool) -> Machine {
     let mut m = with_timer([set(0, DATA), forever(&body)].concat(), store(0, 6), 10);
     m.cpu.regs[0] = DATA;
     m
+}
+
+fn neighbouring_bytes_counted(handler_takes: u32) -> Machine {
+    let byte = |loads: bool, index: u8, r: u8| vec![0xd8, 0xee, if loads { 0 } else { 1 }, r << 4 | index];
+    let change = [byte(true, 2, 1), count(1), byte(false, 2, 1)].concat();
+    let mut m = with_timer([set(0, DATA), set(2, 0), forever(&change)].concat(), byte(false, 3, 6), 10);
+    (m.cpu.regs[0], m.cpu.regs[3]) = (DATA, handler_takes);
+    m
+}
+
+#[test]
+fn a_handler_writing_the_byte_beside_it_undoes_nothing() {
+    assert_eq!(look(neighbouring_bytes_counted(1), data_loaded(), 5_000).0, []);
+    assert_eq!(look(neighbouring_bytes_counted(0), data_loaded(), 5_000).0, [Kind::LostUpdate]);
 }
 
 fn data_loaded() -> Checks { Checks { loaded: vec![DATA..DATA + 64], ..Checks::default() } }
