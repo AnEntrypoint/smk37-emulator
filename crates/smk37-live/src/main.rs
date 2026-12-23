@@ -49,7 +49,7 @@ firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; with
       --go-on              list everything instead of stopping at the first
   --faults seed        power cuts, radio loss, bounce, noise, slow and failing flash in the first --seconds n, 60
 
-  --battery            no USB cable; the steps "cable 1" and "cable 0" plug and pull it
+  --battery            no USB cable; the steps cable 1 and cable 0 plug and pull it
   --out folder  --json  --strict  --worn  --loss share  --flash file  --modules file  --erase-ms n
 exit code 0: right, 1: something is wrong, 2: it could not run";
 
@@ -94,7 +94,7 @@ impl Asked {
     fn setup(&self, radio: bool) -> Result<Setup, String> {
         let worn = self.has("--worn");
         let slow = self.number::<u32>("--erase-ms")?.map(|ms| FlashTimes { sector_us: ms as u64 * 1000, block_us: ms as u64 * SECTOR_ERASES_A_BLOCK_TAKES * 1000, ..FlashTimes::TYPICAL });
-        Ok(Setup { strict: self.has("--strict"), reality: if worn { Reality::worn() } else { Reality::default() }, flash_times: slow.or(worn.then_some(FlashTimes::TYPICAL)), radio, battery: self.has("--battery"), examine: self.examination.get().copied() })
+        Ok(Setup { strict: self.has("--strict"), reality: if worn { Reality::worn() } else { Reality::default() }, flash_times: slow.or(worn.then_some(FlashTimes::TYPICAL)), radio, battery: self.has("--battery"), examine: self.examination.get().copied(), chip: None })
     }
     fn keyboard(&self, build: &Build, radio: bool) -> Result<Keyboard, String> { self.keyboard_as(build, self.setup(radio)?) }
     fn keyboard_as(&self, build: &Build, setup: Setup) -> Result<Keyboard, String> {

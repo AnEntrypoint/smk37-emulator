@@ -20,7 +20,7 @@ pub(crate) fn unmask(buf: &mut [u8], mut key: u16) {
     }
 }
 
-fn crc16(buf: &[u8]) -> u16 {
+pub fn crc16(buf: &[u8]) -> u16 {
     let mut crc = 0u16;
     for &b in buf {
         crc ^= (b as u16) << 8;
@@ -392,7 +392,7 @@ fn unpack_n(file: &[u8], blocks: usize) -> Result<Unpacked, String> {
 
 /// The SMK-37's factory calibration record (USRTRIM, flash 0xC1000; fm1-to-smk37 docs/01, 2.1):
 /// 16 pad and 37 key velocity curves and a pedal curve, 5 rising points each, and the marker
-/// `trimdat\0` at +0x224. A real unit carries its own; with none, the stock firmware writes
+/// `trimdat\0` at +0x224, the first eight bytes zero. A real unit carries its own; with none, the stock firmware writes
 /// these defaults over the sector and ports fall back to them in RAM. Fills a blank record.
 pub fn smk_trim_fill_defaults(flash: &mut [u8]) {
     const AT: usize = 0xc1000;
@@ -404,6 +404,7 @@ pub fn smk_trim_fill_defaults(flash: &mut [u8]) {
             flash[AT + o + 2 * i..AT + o + 2 * i + 2].copy_from_slice(&x.to_le_bytes());
         }
     };
+    put(0, &[0; 4]);
     for p in 0..16 {
         put(0x08 + p * 10, &[50, 550, 720, 850, 950]);
     }

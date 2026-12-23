@@ -12,7 +12,18 @@ const COMMAND_STATISTICS: u8 = 72;
 const COMMAND_MODULES: u8 = 84;
 const SETTLED_AFTER_MS: u64 = 5000;
 const CHIP: [u8; 3] = [0xB3, 0x60, 0x14];
+pub const CHIP_EVERY_FIRMWARE_KNOWS: [u8; 3] = [0x85, 0x60, 0x14];
 const LOADER_HOME: u32 = 0x01C0_A800;
+const APPLICATION_ENTRY: u32 = 0x0200_0120;
+const APPLICATION_IN_FLASH: u32 = 0x4000;
+const KEPT_OVER_THE_HANDOVER: std::ops::Range<u32> = 0x01C7_FC00..0x01C7_FE80;
+const RESULT_OF_THE_START: u32 = 0x01C7_FD82;
+const PRIVATE_PART_OF_THE_REQUEST: u32 = 0x01C7_FDB0;
+const UPDATER_CONTEXT: u32 = 0x01C0_A700;
+const UPDATER_CLOCKS: u32 = UPDATER_CONTEXT + 24;
+const CRYSTAL_HZ: u32 = 24_000_000;
+const PROCESSOR_HZ: u32 = 360_000_000;
+const RESET_BUTTON: u32 = 17 | 8 << 16;
 pub const BEGUN_BY_US: u64 = 2_000_000;
 const EMPTY_PACKETS_NOTED: u64 = 20;
 const SECTOR: usize = 4096;
@@ -55,7 +66,10 @@ pub struct Setup {
     pub radio: bool,
     pub battery: bool,
     pub examine: Option<&'static Examination>,
+    pub chip: Option<[u8; 3]>,
 }
+
+pub struct Handover { pub image: Vec<u8>, pub kept: Vec<u8>, pub stream_end: u32 }
 
 impl Setup {
     pub fn strict(strict: bool) -> Setup { Setup { strict, ..Default::default() } }
@@ -90,7 +104,7 @@ impl Keyboard {
 
     pub fn on(package: &[u8], flash: Option<&[u8]>, setup: Setup) -> Result<Keyboard, String> {
         let mut m = Machine::from_package(package, None, &setup.options())?;
-        m.soc.flash.jedec = CHIP;
+        m.soc.flash.jedec = setup.chip.unwrap_or(CHIP);
         if let Some(image) = flash { m.soc.restore_flash(image); }
         m.soc.make_real(setup.reality, setup.flash_times);
         if !setup.battery { m.soc.usb_plug(); }
@@ -101,12 +115,25 @@ impl Keyboard {
         Ok(k)
     }
 
-    pub fn loader(image: &[u8], flash: &[u8]) -> Keyboard {
+    pub fn hand_over(&mut self, image: Vec<u8>, stream_end: u32) -> Handover {
+        Handover { image, kept: KEPT_OVER_THE_HANDOVER.map(|at| self.m.soc.read8(at)).collect(), stream_end }
+    }
+
+    pub fn loader(from: &Handover, flash: &[u8], setup: Setup) -> Keyboard {
         let mut m = Machine::from_image(vec![0xFF; 1 << 20], LOADER_HOME, &Options { user: false, ..Setup::default().options() });
         m.soc.set_board(Board::Smk37);
-        m.soc.flash.jedec = CHIP;
+        m.soc.flash.jedec = setup.chip.unwrap_or(CHIP);
         m.soc.flash.load(flash);
-        for (i, &b) in image.iter().enumerate() { m.soc.write8(LOADER_HOME + i as u32, b); }
+        for (i, &b) in from.image.iter().enumerate() { m.soc.write8(LOADER_HOME + i as u32, b); }
+        for (at, &b) in KEPT_OVER_THE_HANDOVER.zip(&from.kept) { m.soc.write8(at, b); }
+        m.soc.write16(RESULT_OF_THE_START, 0);
+        let key = fm1_soc::fwsc::flash_key(flash).unwrap_or(0) as u32;
+        let context = [APPLICATION_ENTRY, APPLICATION_IN_FLASH, UPDATER_CLOCKS, key, 0, PRIVATE_PART_OF_THE_REQUEST];
+        let clocks = [0, CRYSTAL_HZ, PROCESSOR_HZ, 0, 0, 0, 0, 0, 0, 0, 0, 0, RESET_BUTTON];
+        for (i, &word) in context.iter().chain(&clocks).enumerate() { m.soc.write32(UPDATER_CONTEXT + 4 * i as u32, word); }
+        m.cpu.regs[0] = UPDATER_CONTEXT;
+        m.cpu.regs[1] = from.stream_end;
+        m.soc.make_real(setup.reality, setup.flash_times);
         m.soc.usb_plug();
         Keyboard::around(m)
     }

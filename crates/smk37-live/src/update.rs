@@ -153,6 +153,11 @@ pub fn serve(k: &mut Keyboard, stream: &[u8], seconds: u64, seen: Seen) -> Resul
     Err(format!("no end after {answered} reads in {seconds} s"))
 }
 
+pub fn stream_end(flash: &[u8], at: usize) -> u32 {
+    let word = |i: usize| u32::from_le_bytes([flash[i], flash[i + 1], flash[i + 2], flash[i + 3]]);
+    word(at + 4).wrapping_add(word(at + 8))
+}
+
 pub fn loader_in(flash: &[u8], at: usize) -> Option<Vec<u8>> {
     let word = |i: usize| Some(u32::from_le_bytes(flash.get(i..i + 4)?.try_into().ok()?) as usize);
     let size = word(at + 0x24).filter(|s| *s <= LARGEST_LOADER)?;
