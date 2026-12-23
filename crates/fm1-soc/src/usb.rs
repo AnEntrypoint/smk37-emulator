@@ -20,7 +20,9 @@
 //! (`sie_cycles`; an estimate, 1 µs by default, FM1_USB_SIE_NS sets it): firmwares poll the
 //! done bit, so their USB code costs CPU here as on the chip. Without a cable the SIE does not
 //! answer at all (as Felucca's usb.c notes: powered on without one, the SIE stays silent and
-//! its driver gives up), which is what the emulator did before it had this model.
+//! its driver gives up), which is what the emulator did before it had this model. Pulled while
+//! the SIE runs it goes on answering: Melodee's usb.c saw SOF pending keep firing and the frame
+//! number stand still, and tells an unplugged cable by that. A reset of the SIE silences it.
 //!
 //! The host (`--usb` in fm1-live, `Usb::cable`): every millisecond a frame (SOF, the frame
 //! number), and in it the transactions of a full-speed host: after the pull-up, a bus reset,
@@ -43,6 +45,7 @@
 use std::collections::VecDeque;
 
 pub const USB_LO: u32 = 0x11800;
+const FRAMES_TO_SUSPEND: u32 = 3;
 pub const USB_HI: u32 = 0x1183f;
 /// USB_IO_CON0: the pads; bit 6 is the D+ pull-up (attach).
 pub const USB_IO_CON0: u32 = 0x51000;
@@ -225,6 +228,8 @@ pub enum UsbEvent {
 pub struct Usb {
     /// A cable to a host: without it the SIE never answers and nothing happens on the bus.
     pub cable: bool,
+    runs_on: bool,
+    quiet_frames: u32,
     /// CPU cycles per SIE round trip.
     pub sie_cycles: u64,
     regs: [u32; 16],
@@ -308,7 +313,7 @@ impl Usb {
     }
 
     fn sie_on(&self) -> bool {
-        self.cable && self.con0() & 4 != 0
+        (self.cable || self.runs_on) && self.con0() & 4 != 0
     }
 
     fn sie_pending(&self) -> bool {
@@ -328,7 +333,7 @@ impl Usb {
 
     /// CON0's pending flags and CON1's done bit can change as USB runs.
     pub fn pure(&self, addr: u32) -> bool {
-        !self.cable || !matches!(addr - USB_LO, 0 | 4)
+        !(self.cable || self.runs_on) || !matches!(addr - USB_LO, 0 | 4)
     }
 
     pub fn read(&mut self, addr: u32, now: u64) -> u32 {
@@ -373,6 +378,7 @@ impl Usb {
     }
 
     fn sie_reset(&mut self) {
+        self.runs_on = false;
         self.faddr = 0;
         self.power = 0;
         self.intrtx = 0;
@@ -734,11 +740,18 @@ impl Usb {
                 self.out_q.clear();
                 self.audio_step = AudioStep::Off;
             }
+            if !self.cable && self.sie_on() {
+                self.regs[0] |= SOF_PND;
+                self.quiet_frames += 1;
+                if self.quiet_frames == FRAMES_TO_SUSPEND { self.intrusb |= 1; }
+            }
             return;
         }
         // SOF: the frame number, and the pending bit
         self.frame = (self.frame + 1) & 0x7ff;
         self.regs[0] |= SOF_PND;
+        self.runs_on = self.sie_on();
+        self.quiet_frames = 0;
         match self.host.clone() {
             HostState::Detached => {
                 self.log(|| "pull-up: device attached".into());
@@ -1354,6 +1367,24 @@ mod tests {
 
     /// Enumeration step by step (descriptors, SET_ADDRESS at its status stage, the product
     /// string, SET_CONFIGURATION), then MIDI both ways.
+    #[test]
+    fn a_pulled_cable_freezes_the_frames_of_a_running_controller_and_a_reset_silences_it() {
+        let (mut u, mut fw, mut ram) = device(midi_conf(41));
+        run(&mut u, &mut fw, &mut ram, 200);
+        u.cable = false;
+        let read = |u: &mut Usb, r: u32| { u.write(USB_LO + 4, r << 8 | 0x4000, 10); let v = u.read(USB_LO + 4, 20); (v & 0x8000 != 0, v as u8) };
+        let frame = read(&mut u, S_FRAME1);
+        u.write(USB_LO, 1 | 4 | CLR_SOF_PND, 0);
+        read(&mut u, S_INTRUSB);
+        for _ in 0..5 { u.frame(&mut ram, true); }
+        assert!(frame.0 && read(&mut u, S_FRAME1) == frame, "it answers and the frame number stands");
+        assert!(u.read(USB_LO, 0) & SOF_PND != 0, "SOF pending keeps firing");
+        assert_eq!([read(&mut u, S_INTRUSB), read(&mut u, S_INTRUSB)], [(true, 1), (true, 0)], "suspended once");
+        u.write(USB_LO, 1, 0);
+        u.write(USB_LO, 1 | 4, 0);
+        assert!(!read(&mut u, S_FRAME1).0, "silent after a reset without a cable");
+    }
+
     #[test]
     fn a_polling_device_enumerates_and_talks_midi() {
         let (mut u, mut fw, mut ram) = device(midi_conf(45));
