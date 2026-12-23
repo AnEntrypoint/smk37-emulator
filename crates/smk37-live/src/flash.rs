@@ -48,6 +48,8 @@ const BASS_KEY: u8 = 20;
 const DRUM_KEY: u8 = 0;
 const STARTED_AFTER_MS: u64 = 6000;
 const LOADER_STARTED_AFTER_MS: u64 = 3000;
+const LONGEST_START_MS: u64 = 60_000;
+const QUIET_AFTER_WRITING_US: u64 = 2_500_000;
 const SECTORS_STAGED: u64 = 8;
 const SECTORS_INSTALLED: u64 = 200;
 
@@ -121,6 +123,15 @@ fn together(writes: &[Write]) -> Vec<Value> {
 }
 
 fn rest(k: &mut Keyboard, ms: u64) -> Result<(), String> { k.run_until(k.microseconds() + ms * 1000) }
+
+fn started(k: &mut Keyboard, ms: u64) -> Result<(), String> {
+    rest(k, ms)?;
+    for _ in 0..LONGEST_START_MS / 500 {
+        if k.writes.last().is_none_or(|w| w.at_us + QUIET_AFTER_WRITING_US < k.microseconds()) { return Ok(()); }
+        rest(k, 500)?;
+    }
+    Err(format!("its start still writes to the flash after {} s", LONGEST_START_MS / 1000))
+}
 
 fn guard(k: &mut Keyboard) { for span in GUARDED { k.guard(span.start, span.end); } }
 
@@ -295,7 +306,7 @@ impl Bench {
         let mut k = Keyboard::on(&self.all[which].package, Some(flash), Setup { flash_times: setup.flash_times.filter(|_| which != STOCK), ..setup })?;
         guard(&mut k);
         let (note, peak) = (|| {
-            rest(&mut k, STARTED_AFTER_MS)?;
+            started(&mut k, STARTED_AFTER_MS)?;
             let peak = self.sounds(&mut k)?;
             let note = k.heard.iter().any(|h| h.bytes.first().is_some_and(|b| b & 0xF0 == NOTE_ON));
             if which != STOCK { return Ok((note, peak)); }
@@ -316,8 +327,8 @@ impl Bench {
 
     fn stage(&self, from: usize, flash: &[u8], to: usize, stream: &[u8], foreign: bool, part: &mut Part) -> Result<Option<(Vec<u8>, Handover)>, String> {
         let mut k = Keyboard::on(&self.all[from].package, Some(flash), self.setup_with(foreign))?;
-        rest(&mut k, 5000)?;
-        let started = k.flash();
+        started(&mut k, 5000)?;
+        let before = k.flash();
         guard(&mut k);
         k.writes.clear();
         let end = update::serve(&mut k, stream, self.patience(60, SECTORS_STAGED), &mut |_| {});
@@ -332,7 +343,7 @@ impl Bench {
             return Ok(Some((staged, handover)));
         }
         part.fact("answer", end.err().unwrap_or_else(|| "it ends without staging a loader".into()));
-        part.expect("a refusal leaves the whole flash as it was", k.flash() == started);
+        part.expect("a refusal leaves the whole flash as it was", k.flash() == before);
         rest(&mut k, 12_000)?;
         part.expect("after a refusal the keyboard still answers", !update::who(&mut k)?.is_empty());
         Ok(None)
@@ -417,7 +428,7 @@ impl Bench {
             part.expect("the chip is reset once", k.m.soc.resets == resets + 1);
             let installed = update::serve_the_started_loader(&mut k, &stream, self.patience(180, SECTORS_INSTALLED), &mut |_| {})?;
             part.expect("the loader that the bootloader started installs ours", installed == Served::Finished);
-            rest(&mut k, STARTED_AFTER_MS)?;
+            started(&mut k, STARTED_AFTER_MS)?;
             part.expect(format!("the chip is reset again, {} resets", k.m.soc.resets - resets), k.m.soc.resets == resets + 2);
             let flash = k.flash();
             part.expect("the installed application is the package's", self.fresh(OURS)?[APPLICATION] == flash[APPLICATION]);
