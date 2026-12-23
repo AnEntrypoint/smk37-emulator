@@ -92,17 +92,18 @@ pub struct Keyboard {
     flash_operations: u32,
     flash_was: Vec<u8>,
     examine: Option<&'static Examination>,
+    examined_package: bool,
     starts_through_the_bootloader: Option<u32>,
 }
 
 impl Drop for Keyboard {
-    fn drop(&mut self) { if let Some(e) = self.examine { e.end(&self.m); } }
+    fn drop(&mut self) { if let Some(e) = self.examine { e.end(&mut self.m, self.examined_package); } }
 }
 
 impl Keyboard {
     fn around(m: Machine) -> Keyboard {
         let (flash_operations, flash_was, flash_seen) = (m.soc.flash.ops, m.soc.flash.mem.clone(), m.soc.flash.revision);
-        Keyboard { m, heard: vec![], jack_heard: vec![], radio_heard: vec![], writes: vec![], touched: BTreeSet::new(), usb_empty_at: vec![], sound_from: 0, guarded: vec![], flash_seen, flash_operations, flash_was, examine: None, starts_through_the_bootloader: None }
+        Keyboard { m, heard: vec![], jack_heard: vec![], radio_heard: vec![], writes: vec![], touched: BTreeSet::new(), usb_empty_at: vec![], sound_from: 0, guarded: vec![], flash_seen, flash_operations, flash_was, examine: None, examined_package: false, starts_through_the_bootloader: None }
     }
 
     pub fn on(package: &[u8], flash: Option<&[u8]>, setup: Setup) -> Result<Keyboard, String> {
@@ -116,6 +117,7 @@ impl Keyboard {
         if let Some(e) = setup.examine { e.begin(&mut m, package); }
         let mut k = Keyboard::around(m);
         k.examine = setup.examine;
+        k.examined_package = setup.bootloader.is_none() && setup.examine.is_some_and(|e| e.is_of(package));
         k.starts_through_the_bootloader = setup.bootloader.map(|_| 0);
         Ok(k)
     }

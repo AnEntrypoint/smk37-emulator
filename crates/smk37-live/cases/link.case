@@ -106,6 +106,15 @@ mc agrees
 wait 10000
 mc agrees
 
+case a-fresh-mc-has-its-pitch-in-the-middle
+covers k7:m
+in M
+wait 3200
+tap BT
+wait 1500
+knob K7 named "PITCH"
+knob K7 shows "0"
+
 case an-input-held-changes-no-other-knob
 covers k1@globe-+-low-g#,-a#:m
 in M

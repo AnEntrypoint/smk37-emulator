@@ -546,7 +546,7 @@ impl<'a> Player<'a> {
                 "at" => { let gap = 500 - (self.now() % 500); self.pass(gap); self.tap(&w[3..]); }
                 "down" => self.touch(&w[1], true, 100.0),
                 "up" => { self.touch(&w[1], false, 100.0); self.pass(10); }
-                "pedal" => { self.k.act(Action::Adc { ch: smk::ANALOG_PEDAL, value: if w[1] == "down" { 1000 } else { 20 } }); self.pass(50); }
+                "pedal" => { self.k.act(Action::Adc { ch: smk::ANALOG_PEDAL, value: if w[1] == "down" { smk::PEDAL_DOWN } else { smk::PEDAL_REST } }); self.pass(50); }
                 "wheel" => {
                     let (ch, rest, top, bottom) = if w[1] == "PITCH" { (smk::ANALOG_PITCH, smk::PITCH_REST, 640, 440) } else { (smk::ANALOG_MOD, smk::MOD_REST, 440, smk::MOD_REST) };
                     self.k.act(Action::Adc { ch, value: match w[2].as_str() { "top" => top, "bottom" => bottom, _ => rest } });

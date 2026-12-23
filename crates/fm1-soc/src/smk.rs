@@ -59,6 +59,8 @@ pub const ANALOG_PEDAL: u8 = 22;
 /// down (up reads lower), no pedal plugged in, a full battery.
 pub const PITCH_REST: u16 = 535;
 pub const MOD_REST: u16 = 629;
+pub const PEDAL_REST: u16 = 985;
+pub const PEDAL_DOWN: u16 = 20;
 
 /// Which mux address each pad / fader index sits on (docs/01 6.2).
 const PAD_ADDR: [usize; 8] = [3, 0, 1, 2, 4, 6, 7, 5];
@@ -109,7 +111,7 @@ impl Default for Panel {
             tick_hz: 240_000_000,
             pads: [0; NPAD],
             pad_frames: 0,
-            analog: [[0; 8], [0; 8], [0, 0, 0, 0, PITCH_REST, MOD_REST, 985, 640]],
+            analog: [[0; 8], [0; 8], [0, 0, 0, 0, PITCH_REST, MOD_REST, PEDAL_REST, 640]],
             commons: u32::MAX,
             led_lit: [0; NLED],
             group_on: [0; 2],

@@ -355,6 +355,22 @@ fn the_program_runs_the_same_with_and_without_checks() {
 }
 
 #[test]
+fn turns_are_as_long_as_asked_and_uneven_ones_repeat_with_their_seed() {
+    let turns = |turn: u32, uneven: Option<u64>| {
+        let mut m = simple(&[]);
+        m.check(Checks { turn, uneven, ..Checks::default() });
+        let checker = m.check.as_mut().unwrap();
+        (0..200).map(|_| checker.next_turn()).collect::<Vec<u32>>()
+    };
+    assert_eq!(turns(1, None), [1; 200]);
+    assert_eq!(turns(0, None), [1; 200]);
+    let uneven = turns(8, Some(3));
+    assert!((1..=8).all(|n| uneven.contains(&n)) && uneven.iter().all(|n| (1..=8).contains(n)));
+    assert_eq!(uneven, turns(8, Some(3)));
+    assert_ne!(uneven, turns(8, Some(4)));
+}
+
+#[test]
 fn power_lost_makes_all_of_ram_undefined_again() {
     let mut m = simple(&[set(0, DATA), set(1, DATA), store(0, 1)]);
     m.check(Checks::default());

@@ -15,10 +15,13 @@ const FOUND_WRONG: [Kind; 2] = [Kind::Race, Kind::LostUpdate];
 const ONE_BLOCK_OF_32_FRAMES_US: f64 = 32.0 * 544.0 / 24.0;
 const ONE_LOOP_FILLS_NEIGHBOURS: [&str; 2] = ["fm1_cstart", "smk_trim_key"];
 const LONGEST_LIST: usize = 30;
+const PIECES: [&str; 3] = ["twice", "never", "unread"];
+const COUNTED_PIECES: &str = "jobs_count";
+const BYTES_A_WORD: u32 = 4;
 
-pub struct Wishes { pub checks: bool, pub goes_on: bool, pub faults: Option<u64>, pub until_us: u64 }
+pub struct Wishes { pub checks: bool, pub goes_on: bool, pub faults: Option<u64>, pub until_us: u64, pub turn: Option<u32>, pub uneven: Option<u64> }
 
-pub struct Examination { wishes: Wishes, package: Vec<u8>, symbols: Vec<Symbol>, stack_limits: Vec<StackLimit>, seen: Mutex<Seen> }
+pub struct Examination { wishes: Wishes, package: Vec<u8>, symbols: Vec<Symbol>, stack_limits: Vec<StackLimit>, pieces: Vec<(&'static str, u32)>, seen: Mutex<Seen> }
 
 #[derive(Default)]
 struct Seen {
@@ -28,6 +31,7 @@ struct Seen {
     covered: Vec<Range<u32>>,
     waits: BTreeMap<(u8, u8), (String, u64, f64, String)>,
     faults: BTreeMap<String, usize>,
+    pieces: BTreeMap<&'static str, u64>,
 }
 
 fn symbol(line: &str) -> Option<Symbol> {
@@ -39,23 +43,32 @@ fn symbol(line: &str) -> Option<Symbol> {
     (section != "*ABS*" && size > 0).then(|| Symbol { name: name.into(), address, size, is_code: flags.contains('F') })
 }
 
+fn counted_pieces(build: &Build) -> Vec<(&'static str, u32)> {
+    let Some((at, bytes)) = build.symbol(COUNTED_PIECES).zip(build.size_of(COUNTED_PIECES)) else { return vec![] };
+    (at..at + bytes).step_by(BYTES_A_WORD as usize).zip(PIECES).map(|(at, name)| (name, at)).collect()
+}
+
 impl Examination {
     pub fn of(build: &Build, wishes: Wishes) -> Examination {
         let limit = |&(name, low, high): &(&str, &str, &str)| Some(StackLimit { name: name.into(), low: build.symbol(low)?, high: build.symbol(high)? });
-        Examination { wishes, package: build.package.clone(), symbols: build.symbols.lines().filter_map(symbol).collect(), stack_limits: STACKS.iter().filter_map(limit).collect(), seen: Mutex::default() }
+        Examination { wishes, package: build.package.clone(), symbols: build.symbols.lines().filter_map(symbol).collect(), stack_limits: STACKS.iter().filter_map(limit).collect(), pieces: counted_pieces(build), seen: Mutex::default() }
     }
+
+    pub fn is_of(&self, package: &[u8]) -> bool { package == self.package }
 
     pub fn begin(&self, m: &mut Machine, package: &[u8]) {
         if let Some(seed) = self.wishes.faults { Faults::from_seed(seed, &FaultKind::ALL, FIRST_FAULT_US..self.wishes.until_us.max(FIRST_FAULT_US + 1)).apply(m); }
         if !self.wishes.checks { return; }
-        let ours = package == self.package;
+        let ours = self.is_of(package);
+        let evenly = Checks::default().turn;
         let filled = self.symbols.iter().filter(|s| ours && ONE_LOOP_FILLS_NEIGHBOURS.contains(&s.name.as_str()));
         let accepted = filled.map(|s| (Kind::WroteOutside, s.address..s.address + s.size)).collect();
-        m.check(Checks { late_us: ONE_BLOCK_OF_32_FRAMES_US, stop: !self.wishes.goes_on, accepted, symbols: if ours { self.symbols.clone() } else { vec![] }, stack_limits: if ours { self.stack_limits.clone() } else { vec![] }, ..Checks::default() });
+        m.check(Checks { late_us: ONE_BLOCK_OF_32_FRAMES_US, stop: !self.wishes.goes_on, accepted, symbols: if ours { self.symbols.clone() } else { vec![] }, stack_limits: if ours { self.stack_limits.clone() } else { vec![] }, turn: self.wishes.turn.unwrap_or(evenly), uneven: self.wishes.uneven, ..Checks::default() });
     }
 
-    pub fn end(&self, m: &Machine) {
+    pub fn end(&self, m: &mut Machine, ours: bool) {
         let mut seen = self.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if ours { for (name, at) in &self.pieces { *seen.pieces.entry(name).or_default() += fm1_core::Bus::read32(&mut m.soc, *at) as u64; } }
         seen.runs += 1;
         for f in m.findings() { seen.findings.entry((f.kind, f.pc)).and_modify(|known| (known.times, known.last_us) = (known.times + f.times, known.last_us.max(f.last_us))).or_insert_with(|| f.clone()); }
         for s in m.stacks() {
@@ -87,8 +100,9 @@ impl Examination {
         let wrong = |f: &&Finding| f.stops || FOUND_WRONG.contains(&f.kind) || matches!(f.kind, Kind::InterruptLost | Kind::InterruptLate) && f.last_us > BEGUN_BY_US;
         let mut findings: Vec<&Finding> = seen.findings.values().collect();
         findings.sort_by_key(|f| (!wrong(f), f.at_us));
-        let right = !findings.iter().any(wrong);
+        let right = !findings.iter().any(wrong) && seen.pieces.values().all(|n| *n == 0);
         let mut text: String = seen.faults.iter().map(|(what, times)| format!("fault {what}, in {times} of {} starts\n", seen.runs)).collect();
+        if !seen.pieces.is_empty() { text += &format!("{} pieces of a block: {}\n", if seen.pieces.values().all(|n| *n == 0) { "ok   " } else { "WRONG" }, seen.pieces.iter().map(|(name, n)| format!("{name} {n}")).collect::<Vec<_>>().join(", ")); }
         let functions = self.symbols.iter().filter(|s| s.is_code).count();
         let never = self.never_run(&seen.covered);
         if self.wishes.checks {
@@ -104,7 +118,7 @@ impl Examination {
             text += &format!("{} findings; {} of {functions} functions ran\n", findings.len(), functions - never.len());
         }
         let json = json!({
-            "right": right, "starts": seen.runs, "faults": seen.faults,
+            "right": right, "starts": seen.runs, "pieces": seen.pieces, "faults": seen.faults,
             "findings": findings.iter().map(|f| json!({"kind": format!("{:?}", f.kind), "wrong": wrong(f), "stops": f.stops, "at_us": f.at_us, "last_us": f.last_us, "core": f.core, "pc": f.pc, "function": self.function(f.pc), "address": f.address, "times": f.times, "text": f.text})).collect::<Vec<_>>(),
             "stacks": seen.stacks.iter().map(|((core, level, from), (depth, pc))| json!({"core": core, "interrupt_level": level, "from": from, "bytes": depth, "deepest_in": self.function(*pc)})).collect::<Vec<_>>(),
             "interrupts": seen.waits.iter().map(|((core, source), (name, taken, wait, by))| json!({"core": core, "source": source, "name": name, "taken": taken, "longest_wait_us": wait, "held_up_by": by})).collect::<Vec<_>>(),
@@ -131,7 +145,7 @@ mod tests {
 
     fn examination() -> Examination {
         let build = Build { name: String::new(), package: vec![], symbols: LISTING.into(), folder: Default::default(), asked_as: String::new() };
-        Examination::of(&build, Wishes { checks: true, goes_on: false, faults: None, until_us: 0 })
+        Examination::of(&build, Wishes { checks: true, goes_on: false, faults: None, until_us: 0, turn: None, uneven: None })
     }
 
     #[test]
@@ -139,6 +153,22 @@ mod tests {
         let e = examination();
         assert_eq!(e.symbols.iter().map(|s| (s.name.as_str(), s.size, s.is_code)).collect::<Vec<_>>(), [("first", 8, true), ("second", 8, true), ("counter", 4, false), ("bare", 4, false)]);
         assert_eq!(e.stack_limits.iter().map(|l| (l.name.as_str(), l.low, l.high)).collect::<Vec<_>>(), [("main", 0x01c7_7700, 0x01c7_a700)]);
+    }
+
+    #[test]
+    fn a_piece_done_twice_is_wrong_and_older_packages_count_none() {
+        assert!(examination().pieces.is_empty());
+        let build = Build { name: String::new(), package: vec![], symbols: format!("{LISTING}01c08050 g     O .bss\t0000000c jobs_count\n"), folder: Default::default(), asked_as: String::new() };
+        let mut m = Machine::from_image([0u8; 64].to_vec(), fm1_soc::XIP_BASE, &Default::default());
+        for (word, right) in [(None, true), (Some(0), false), (Some(1), false), (Some(2), false)] {
+            let e = Examination::of(&build, Wishes { checks: true, goes_on: false, faults: None, until_us: 0, turn: None, uneven: None });
+            for i in 0..3 { fm1_core::Bus::write32(&mut m.soc, 0x01c0_8050 + 4 * i, (Some(i) == word) as u32); }
+            e.end(&mut m, true);
+            assert_eq!(e.told().0, right);
+            let of_another = Examination::of(&build, Wishes { checks: true, goes_on: false, faults: None, until_us: 0, turn: None, uneven: None });
+            of_another.end(&mut m, false);
+            assert!(of_another.told().0);
+        }
     }
 
     #[test]
@@ -156,7 +186,7 @@ mod tests {
         e.begin(&mut m, &[]);
         m.cpu.pc = 0x10;
         assert!(m.run(100).is_err());
-        e.end(&m);
+        e.end(&mut m, true);
         let (right, text, json) = e.told();
         assert!(!right && text.starts_with("WRONG") && json["findings"][0]["wrong"] == true, "{text}");
     }

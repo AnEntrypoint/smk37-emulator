@@ -53,6 +53,8 @@ firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; with
   --check              stop at whatever a real chip would not do: memory never written, writes outside an object or into code,
                        stacks past their end; also races, lost and late interrupts, functions that ran; about twenty times slower
       --go-on              list everything instead of stopping at the first
+      --turn n             core 1 gets its share after every n instructions of core 0, 32; 1 is the finest
+      --uneven seed        every turn has another length, up to that
   --faults seed        power cuts, radio loss, bounce, noise, slow and failing flash in the first --seconds n, 60
 
   --battery            no USB cable; the steps cable 1 and cable 0 plug and pull it;
@@ -63,7 +65,7 @@ firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; with
 exit code 0: right, 1: something is wrong, 2: it could not run";
 
 const VERBS: [&str; 15] = ["flash", "delay", "time", "compare", "play", "run", "cases", "shot", "listen", "load", "random", "link", "probe", "fetch", "help"];
-const TAKES_A_VALUE: [&str; 31] = ["--stalls", "--restart", "--bootloader", "--faults", "--against", "--cuts", "--erase-ms", "--limit", "--script", "--listing", "--disassembly", "--read", "--floats", "--times", "--within", "--mc420", "--midi", "--seconds", "--share", "--players", "--at", "--out", "--loss", "--flash", "--modules", "--interval", "--cases", "--symbols", "--seed", "--runs", "--between"];
+const TAKES_A_VALUE: [&str; 33] = ["--turn", "--uneven", "--stalls", "--restart", "--bootloader", "--faults", "--against", "--cuts", "--erase-ms", "--limit", "--script", "--listing", "--disassembly", "--read", "--floats", "--times", "--within", "--mc420", "--midi", "--seconds", "--share", "--players", "--at", "--out", "--loss", "--flash", "--modules", "--interval", "--cases", "--symbols", "--seed", "--runs", "--between"];
 const FAULTS_WITHIN_SECONDS: u64 = 60;
 const USB_RATE: u32 = 48_000;
 const SWITCHES: [&str; 8] = ["--battery", "--check", "--go-on", "--usb-audio", "--silent", "--json", "--strict", "--worn"];
@@ -94,7 +96,8 @@ impl Asked {
         let mut build = Build::of(self.firmware.as_deref())?;
         if let Some(path) = self.value("--symbols") { build.symbols = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?; }
         eprintln!("{}", build.name);
-        let wishes = Wishes { checks: self.has("--check"), goes_on: self.has("--go-on"), faults: self.number("--faults")?, until_us: self.number::<u64>("--seconds")?.unwrap_or(FAULTS_WITHIN_SECONDS) * 1_000_000 };
+        let wishes = Wishes { checks: self.has("--check"), goes_on: self.has("--go-on"), faults: self.number("--faults")?, until_us: self.number::<u64>("--seconds")?.unwrap_or(FAULTS_WITHIN_SECONDS) * 1_000_000, turn: self.number("--turn")?, uneven: self.number("--uneven")? };
+        if !wishes.checks && (wishes.turn.is_some() || wishes.uneven.is_some()) { return Err("--turn and --uneven belong to --check".into()); }
         if wishes.checks || wishes.faults.is_some() { self.examination.get_or_init(|| Box::leak(Box::new(Examination::of(&build, wishes)))); }
         Ok(build)
     }
@@ -117,7 +120,7 @@ impl Asked {
         k.m.soc.radio.central.loss = self.number("--loss")?.unwrap_or(0.0);
         Ok(k)
     }
-    fn again(&self, build: &Build) -> String { format!("smk37 {}{}", build.asked_as, self.options.iter().filter(|o| matches!(o.0.as_str(), "--bootloader" | "--strict" | "--worn" | "--loss" | "--flash" | "--modules" | "--erase-ms" | "--battery" | "--check" | "--faults") || (o.0 == "--seconds" && self.has("--faults"))).map(|o| format!(" {} {}", o.0, o.1)).collect::<String>().trim_end()) }
+    fn again(&self, build: &Build) -> String { format!("smk37 {}{}", build.asked_as, self.options.iter().filter(|o| matches!(o.0.as_str(), "--bootloader" | "--strict" | "--worn" | "--loss" | "--flash" | "--modules" | "--erase-ms" | "--battery" | "--check" | "--turn" | "--uneven" | "--faults") || (o.0 == "--seconds" && self.has("--faults"))).map(|o| format!(" {} {}", o.0, o.1)).collect::<String>().trim_end()) }
     fn repeated(&self, firmware: Option<&str>) -> String {
         let options = self.options.iter().filter(|o| o.0 != "--json").flat_map(|(name, value)| [name.as_str(), value.as_str()]).filter(|w| !w.is_empty());
         let words = ["smk37"].into_iter().chain(firmware).chain([self.verb.as_str()]).chain(self.rest.iter().map(String::as_str)).chain(options);

@@ -30,6 +30,7 @@ use undefined::Undefined;
 use watch::{Access, Reaches, Seen, Watched};
 
 const INSTRUCTIONS_A_TURN: u32 = 32;
+const DICE_AT_LEAST: u64 = 1;
 const MOST_FINDINGS: usize = 4000;
 const LOADED_PIECES_LIE_WITHIN: usize = 256;
 const BOOT_PARAMETER_BYTES: u32 = 0x80;
@@ -114,6 +115,8 @@ pub struct Checks {
     pub accepted: Vec<(Kind, Range<u32>)>,
     pub late_us: f64,
     pub stop: bool,
+    pub turn: u32,
+    pub uneven: Option<u64>,
 }
 
 impl Default for Checks {
@@ -132,6 +135,8 @@ impl Default for Checks {
             accepted: vec![],
             late_us: 1000.0,
             stop: true,
+            turn: INSTRUCTIONS_A_TURN,
+            uneven: None,
         }
     }
 }
@@ -170,6 +175,7 @@ pub(crate) struct Checker {
     stop: Option<String>,
     at: [Option<u32>; 2],
     core_1_debt: u64,
+    dice: u64,
     resets: u32,
     known_code: Vec<(u32, Here)>,
 }
@@ -253,6 +259,7 @@ impl Checker {
             stop: None,
             at: [None; 2],
             core_1_debt: 0,
+            dice: 0,
             resets: soc.resets,
             known_code: vec![(0, Here::default()); KNOWN_CODE],
         };
@@ -340,12 +347,23 @@ impl Checker {
             }
             soc.cpu1_running = cpu1.is_some();
             let from = soc.periph.cycles;
-            done += self.core_0_turn(cpu, soc, pending_tick, (n - done).min(INSTRUCTIONS_A_TURN))?;
+            let turn = self.next_turn();
+            done += self.core_0_turn(cpu, soc, pending_tick, (n - done).min(turn))?;
             if soc.reset_due() { continue; }
             let passed = soc.periph.cycles - from;
             if let Some(c1) = cpu1.as_mut() { self.core_1_turn(c1, soc, passed)?; }
         }
         Ok(())
+    }
+
+    fn next_turn(&mut self) -> u32 {
+        let most = self.checks.turn.max(1);
+        let Some(seed) = self.checks.uneven else { return most };
+        if self.dice == 0 { self.dice = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).max(DICE_AT_LEAST); }
+        self.dice ^= self.dice << 13;
+        self.dice ^= self.dice >> 7;
+        self.dice ^= self.dice << 17;
+        1 + (self.dice >> 32) as u32 % most
     }
 
     fn core_0_turn(&mut self, cpu: &mut Cpu, soc: &mut Soc, pending_tick: &mut bool, most: u32) -> Result<u32, End> {
