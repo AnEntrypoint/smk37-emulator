@@ -16,6 +16,8 @@ const LINES: u32 = 6;
 const LINE: u32 = 32;
 const DIAL: u32 = 26;
 const START: u64 = 2000;
+const KNOBS: usize = 8;
+const CLICKS_SURELY_SEEN: i32 = 12;
 const BUTTONS: [(&str, u8); 18] = [
     ("KB", KNOB_BANK), ("FB", FADER_BANK), ("UNDO", BACK), ("OUT", OUT), ("OCT-", OCTAVE_DOWN), ("OCT+", OCTAVE_UP), ("ARP", ARP), ("REP", NOTE_REPEAT),
     ("SCALE", SCALE), ("CHORD", CHORD), ("GLOBE", GLOBE), ("BT", BT), ("PATCH", PATCH), ("PARA", PARA), ("FX", FX), ("SEQ", SEQ), ("PLAY", PLAY), ("REC", REC),
@@ -635,6 +637,18 @@ impl Order<'_> {
 
 struct Outcome { name: String, setup: String, left_out: Option<String>, problems: Vec<Problem>, seen: Vec<PathBuf>, seconds: f64 }
 
+fn renews_what_it_shows(blank: &Known, order: &Order, flash: &[u8]) -> Result<(), String> {
+    let mut p = Player::new(blank, &order.build.package, flash, false, order.partners)?;
+    p.pass(START);
+    for (knob, clicks) in (0..KNOBS).flat_map(|knob| [(knob, CLICKS_SURELY_SEEN), (knob, -CLICKS_SURELY_SEEN)]) {
+        let before = p.dial_text(knob);
+        p.turn(knob, clicks, 200);
+        p.pass(300);
+        if p.dial_text(knob) != before { return Ok(()); }
+    }
+    Err(format!("{} does not renew \"shown\": no knob changes its text there, so nothing the cases read from the screen would be true", order.build.name))
+}
+
 fn learnt(blank: Known, order: &Order, flash: &[u8]) -> Result<Known, String> {
     let mut p = Player::new(&blank, &order.build.package, flash, false, order.partners)?;
     p.pass(START);
@@ -687,6 +701,7 @@ pub fn run(order: &Order) -> Result<(bool, Value), String> {
     std::fs::create_dir_all(&order.results).map_err(|e| format!("{}: {e}", order.results.display()))?;
     if order.between.is_some() { order.before_each()?; }
     let flash = Keyboard::on(&order.build.package, None, Setup::default())?.flash();
+    renews_what_it_shows(&blank, order, &flash)?;
     let known = learnt(blank, order, &flash)?;
     let (next, outcomes) = (AtomicUsize::new(0), Mutex::new(vec![]));
     std::thread::scope(|scope| for _ in 0..order.players.min(runs.len()) {
