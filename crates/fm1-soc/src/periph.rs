@@ -570,6 +570,11 @@ impl Periph {
         (self.hz / 100).max(1)
     }
 
+    pub(crate) fn last_half_played(&self) -> (u64, u64) {
+        let ended = self.alnk_next.saturating_sub(self.half_period());
+        (ended.saturating_sub(self.half_period()), ended)
+    }
+
     fn half_period(&self) -> u64 {
         (self.alnk_len.max(2) as u64 / 2 * FRAME_T4 * self.hz / T4_HZ).max(1)
     }

@@ -38,6 +38,7 @@ pub mod p33;
 pub mod periph;
 mod ram;
 pub mod refill;
+pub mod converter;
 pub mod smk;
 pub mod spiflash;
 pub mod central;
@@ -377,6 +378,7 @@ pub struct Soc {
     audio_trace: bool,
     /// The audio halves the firmware did not refill in time (`fm1_starved`, `fm1-live --bench`).
     pub refill: refill::Refill,
+    pub converter: converter::Converter,
     /// The CRC-16 unit's register (0x13504).
     crc: u16,
     /// The random number generator's state (JL_RAND, 0x13B00: R64L / R64H).
@@ -569,6 +571,7 @@ impl Soc {
             cpu1_fault: None,
             audio_trace: std::env::var_os("FM1_AUDIO_TRACE").is_some(),
             refill: refill::Refill::default(),
+            converter: Default::default(),
             xip_flash: true,
             sfc_key: None,
             sfc_con: 0,
@@ -664,6 +667,7 @@ impl Soc {
         (self.cpu1_running, self.waits) = (false, [None; 2]);
         self.flash.chip_reset();
         self.refill.chip_reset();
+        self.converter.chip_reset();
         // (the FFT / vector unit, the EQ and the sample-rate converter: their registers, a job done)
         self.hwdsp.chip_reset();
         self.hweq.chip_reset();
@@ -851,10 +855,27 @@ impl Soc {
             for &w in &half {
                 self.periph.audio.push(((w as i32) >> 8).clamp(-32768, 32767) as i16);
             }
+            self.converter_played(adr, words);
             self.refill.half(adr, &half);
             self.refill.buf = half;
         }
     }
+
+    fn converter_played(&mut self, address: u32, words: u32) {
+        let Some(at) = address.checked_sub(RAM_BASE).filter(|at| (at + words * 4) as usize <= self.ram.len()) else { return };
+        self.pass_on_writes();
+        let (began, ended) = self.periph.last_half_played();
+        if self.converter.played(address, words, began, ended) { self.ram.hear_writes(at, words * 4); }
+    }
+
+    #[cold]
+    fn pass_on_writes(&mut self) {
+        let now = self.periph.cycles;
+        for at in self.ram.heard.drain(..) { self.converter.wrote(RAM_BASE + at, now); }
+    }
+
+    #[inline(always)]
+    fn stored(&mut self) { if !self.ram.heard.is_empty() { self.pass_on_writes(); } }
 
     pub fn radio_on(&mut self) {
         self.radio.switch_on(self.periph.hz, self.periph.cycles);
@@ -1377,7 +1398,8 @@ impl Bus for Soc {
     fn write8(&mut self, addr: u32, value: u8) {
         let o = addr.wrapping_sub(RAM_BASE);
         if (o as usize) < self.ram.len() {
-            return self.ram.write8(o, value);
+            self.ram.write8(o, value);
+            return self.stored();
         }
         self.write8_slow(addr, value)
     }
@@ -1390,7 +1412,8 @@ impl Bus for Soc {
         // merged at (addr & 2) within the aligned word, as the slow path does
         let o = (addr & !1).wrapping_sub(RAM_BASE) as usize;
         if o as u64 + 2 <= self.ram.len() as u64 && addr & 1 == 0 {
-            return self.ram.write16(o as u32, value);
+            self.ram.write16(o as u32, value);
+            return self.stored();
         }
         self.write16_slow(addr, value)
     }
@@ -1402,10 +1425,12 @@ impl Bus for Soc {
             // the whole word at the aligned-down address, as an FM-1 stores it (pi32v2-isa hw/fm1-2026-11-15-excprobe, group 1;
             // RAM's last word too)
             self.misaligned(addr, 4);
-            return self.ram.write32((o & !3) as u32, value);
+            self.ram.write32((o & !3) as u32, value);
+            return self.stored();
         }
         if o as u64 + 4 <= self.ram.len() as u64 {
-            return self.ram.write32(o as u32, value);
+            self.ram.write32(o as u32, value);
+            return self.stored();
         }
         self.write32_slow(addr, value)
     }

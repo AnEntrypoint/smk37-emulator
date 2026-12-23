@@ -68,6 +68,7 @@ exit code 0: right, 1: something is wrong, 2: it could not run";
 const VERBS: [&str; 15] = ["flash", "delay", "time", "compare", "play", "run", "cases", "shot", "listen", "load", "random", "link", "probe", "fetch", "help"];
 const TAKES_A_VALUE: [&str; 34] = ["--from", "--turn", "--uneven", "--stalls", "--restart", "--bootloader", "--faults", "--against", "--cuts", "--erase-ms", "--limit", "--script", "--listing", "--disassembly", "--read", "--floats", "--times", "--within", "--mc420", "--midi", "--seconds", "--share", "--players", "--at", "--out", "--loss", "--flash", "--modules", "--interval", "--cases", "--symbols", "--seed", "--runs", "--between"];
 const FAULTS_WITHIN_SECONDS: u64 = 60;
+const MISSES_TOLD: usize = 10;
 const USB_RATE: u32 = 48_000;
 const SWITCHES: [&str; 8] = ["--battery", "--check", "--go-on", "--usb-audio", "--silent", "--json", "--strict", "--worn"];
 const SECTOR_ERASES_A_BLOCK_TAKES: u64 = 5;
@@ -219,6 +220,12 @@ fn listen(asked: &Asked) -> Result<Answer, String> {
     let heard: String = player.events.iter().map(|e| format!("{e}\n")).collect();
     let files: String = player.files.iter().map(|f| format!("{}\n", f.display())).collect();
     let text = format!("{heard}{files}{} missed blocks{}\n", player.starved, end.as_ref().err().map(|w| format!("\n{w}")).unwrap_or_default());
+    let misses: Vec<Value> = k.m.soc.converter.misses.iter().map(|m| json!({"at_us": k.in_microseconds(m.began), "old_words": m.old_words, "words": m.words})).collect();
+    let begun_us = steps.first().map_or(0, |s| s.at_us);
+    let (at_the_start, later): (Vec<&Value>, Vec<&Value>) = misses.iter().partition(|m| m["at_us"].as_u64() < Some(begun_us));
+    let text = at_the_start.last().map_or(text.clone(), |last| format!("{text}{} halves were not written anew in time before the first step, the last at {} us\n", at_the_start.len(), last["at_us"]));
+    let text = later.iter().take(MISSES_TOLD).fold(text, |text, m| format!("{text}  at {} us the converter began a half with {} of {} words not written anew in time\n", m["at_us"], m["old_words"], m["words"]));
+    let silent_start = k.m.soc.converter.before_the_first;
     let late = build.symbol("smk_sound").map(|at| k.word(at + 4));
     let text = late.map_or(text.clone(), |n| format!("{text}{n} blocks late by the firmware's own count, the start included\n"));
     let turn = k.longest_turn();
@@ -226,7 +233,7 @@ fn listen(asked: &Asked) -> Result<Answer, String> {
     let text = if usb.is_null() { text } else { format!("{text}usb {usb}\n") };
     let memory = memory_at_the_end(asked, &build, &mut k)?;
     let text = memory.iter().fold(text, |text, (name, bytes)| format!("{text}{name} {}\n", bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ")));
-    Ok(Answer { right: end.is_ok() && player.starved == 0, text, json: json!({"memory": memory.iter().cloned().collect::<std::collections::BTreeMap<_, _>>(), "events": player.events, "files": player.files, "missed": player.starved, "late_by_own_count": late, "halted": end.err(), "at_us": k.microseconds(), "usb_audio": usb, "longest_turn_ms": turn.ms, "longest_turn_ended_at_us": turn.ended_at_us}) })
+    Ok(Answer { right: end.is_ok() && player.starved == 0, text, json: json!({"memory": memory.iter().cloned().collect::<std::collections::BTreeMap<_, _>>(), "events": player.events, "files": player.files, "missed": player.starved, "misses": misses, "halves_before_the_first_block": silent_start, "late_by_own_count": late, "halted": end.err(), "at_us": k.microseconds(), "usb_audio": usb, "longest_turn_ms": turn.ms, "longest_turn_ended_at_us": turn.ended_at_us}) })
 }
 
 fn time_of(asked: &Asked) -> Result<Answer, String> {

@@ -11,7 +11,11 @@ pub struct Ram {
     /// changed (the CPU skips comparing their bytes with memory).
     pub code_writes: u64,
     log: Option<Vec<(u32, u32)>>,
+    pub(crate) heard: Vec<u32>,
 }
+
+const CODE: u8 = 1;
+const PLAYED: u8 = 2;
 
 impl Ram {
     pub fn new(size: usize) -> Self {
@@ -20,11 +24,12 @@ impl Ram {
             code: vec![0; size / 4 + 1],
             code_writes: 0,
             log: None,
+            heard: vec![],
         }
     }
 
     pub(crate) fn log_writes(&mut self) {
-        self.code.fill(1);
+        for word in &mut self.code { *word |= CODE; }
         self.log = Some(Vec::new());
     }
 
@@ -44,8 +49,13 @@ impl Ram {
     pub fn mark_code(&mut self, lo: u32, hi: u32) {
         let last = (hi.max(lo + 1) - 1) as usize >> 2;
         for w in (lo.saturating_sub(3) as usize >> 2)..=last.min(self.code.len() - 1) {
-            self.code[w] = 1;
+            self.code[w] |= CODE;
         }
+    }
+
+    pub(crate) fn hear_writes(&mut self, from: u32, bytes: u32) {
+        let words = (from as usize >> 2)..((from + bytes) as usize >> 2).min(self.code.len());
+        for word in &mut self.code[words] { *word |= PLAYED; }
     }
 
     /// Host pointer to the code-word flags (the wasm JIT's inline stores).
@@ -60,8 +70,12 @@ impl Ram {
 
     #[inline(always)]
     fn wrote(&mut self, a: usize, bytes: u32) {
-        if self.code[a >> 2] != 0 {
+        let marks = self.code[a >> 2];
+        if marks & CODE != 0 {
             self.note_write(a, bytes);
+        }
+        if marks & PLAYED != 0 {
+            self.heard.push(a as u32);
         }
     }
 

@@ -17,6 +17,9 @@ const KNOWN_KEPT: usize = 12;
 const LINES: u32 = 6;
 const LINE: u32 = 32;
 const DIAL: u32 = 26;
+const PICTURES_EVERY_MS: u64 = 10;
+const NOTED_OVER_MS: u64 = 500;
+const PIXELS_ONE_SEES: usize = 12;
 const START: u64 = 2000;
 const JOINED: u64 = 3200;
 const KNOBS: usize = 8;
@@ -55,6 +58,7 @@ struct Player<'a> {
     presses: usize,
     watched: HashMap<String, f32>,
     noted: Vec<(String, i32)>,
+    picture: Option<Picture>,
     late: u64,
     dials: Vec<(u64, [i32; 12])>,
     lights: Vec<Light>,
@@ -112,10 +116,51 @@ fn words(line: &str) -> Vec<String> {
 
 fn dial_index(name: &str) -> usize { name[1..].parse::<usize>().unwrap() - 1 + if name.starts_with('F') { 8 } else { 0 } }
 
+struct Picture { pixels: Vec<[u8; 3]>, moves: Vec<bool> }
+
+impl Picture {
+    fn changed(&self, now: &[[u8; 3]]) -> Vec<usize> { (0..now.len()).filter(|&i| !self.moves[i] && now[i] != self.pixels[i]).collect() }
+}
+
+fn place_of(pixels: &[usize]) -> String {
+    let (x, y) = (|p: &usize| p % picture::SIDE, |p: &usize| p / picture::SIDE);
+    let ends = |of: &dyn Fn(&usize) -> usize| (pixels.iter().map(of).min().unwrap_or(0), pixels.iter().map(of).max().unwrap_or(0));
+    let ((left, right), (top, bottom)) = (ends(&x), ends(&y));
+    if pixels.is_empty() { "nothing else changed".into() } else { format!("{} pixels changed, from {left},{top} to {right},{bottom}", pixels.len()) }
+}
+
 impl<'a> Player<'a> {
+    fn pixels(&self) -> Vec<[u8; 3]> { picture::screen_rgb(&self.k).chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect() }
+
+    fn note_picture(&mut self, over_ms: u64) {
+        let first = self.pixels();
+        let mut noted = Picture { moves: vec![false; first.len()], pixels: first };
+        for _ in 0..over_ms / PICTURES_EVERY_MS {
+            self.pass(PICTURES_EVERY_MS);
+            let now = self.pixels();
+            for i in noted.changed(&now) { noted.moves[i] = true; }
+        }
+        self.picture = Some(noted);
+    }
+
+    fn picture_line(&mut self, line: &str, w: &[String]) {
+        let ms = |word: &str| w.iter().position(|x| x == word).and_then(|i| w.get(i + 1)).map(|n| number(n) as u64);
+        if w[1] == "noted" { return self.note_picture(ms("over").unwrap_or(NOTED_OVER_MS)); }
+        let Some(noted) = self.picture.take() else { return self.wrong(line, "no \"screen noted\" came before".into()) };
+        let changes = w[1] == "changes";
+        let until = self.now() + ms("within").unwrap_or(SHOWN_WITHIN_MS);
+        let mut pixels = noted.changed(&self.pixels());
+        while (pixels.len() >= PIXELS_ONE_SEES) != changes && self.now() < until {
+            self.pass(PICTURES_EVERY_MS);
+            pixels = noted.changed(&self.pixels());
+        }
+        self.picture = Some(noted);
+        self.check(line, (pixels.len() >= PIXELS_ONE_SEES) == changes, place_of(&pixels));
+    }
+
     fn new(known: &'a Known, package: &'a [u8], flash: &[u8], strict: bool, partners: &'a (dyn Fn() -> Box<dyn Partner> + Sync)) -> Result<Player<'a>, String> {
         Ok(Player { k: Keyboard::on(package, Some(flash), Setup { strict, radio: partners().by_radio(), examine: known.examine, battery: known.battery, bootloader: known.bootloader, ..Default::default() })?, known, package, strict, jack: vec![], starts: vec![], began: HashMap::new(), partner: partners(), heard: vec![],
-            looks: vec![], recordings: HashMap::new(), pressed: HashMap::new(), presses: 0, watched: HashMap::new(), noted: vec![], late: 0, dials: vec![], lights: vec![], acted: 0, moved: 0, problems: vec![] })
+            looks: vec![], recordings: HashMap::new(), pressed: HashMap::new(), presses: 0, watched: HashMap::new(), noted: vec![], picture: None, late: 0, dials: vec![], lights: vec![], acted: 0, moved: 0, problems: vec![] })
     }
     fn now(&self) -> u64 { self.k.microseconds() / 1000 }
     fn wrong(&mut self, line: &str, why: String) { let at = self.now(); self.problems.push(Problem { at, text: format!("{line}: {why}") }); }
@@ -582,6 +627,7 @@ impl<'a> Player<'a> {
                 }
                 "watch" => self.watch(&line, &w),
                 "light" => { let now = self.now(); self.lights.push(Light { line, at: now, until: None, acted: self.acted }); waiting += 1; }
+                "screen" if matches!(w[1].as_str(), "noted" | "changes" | "as") => self.picture_line(&line, &w),
                 "screen" => { let right = self.once_shown(|p| p.screen().contains(w[2].trim_matches('"')) == (w[1] == "has")); let screen = self.screen(); self.check(&line, right, format!("it says {screen:?}")); }
                 "knob" => self.knob(&line, &w),
                 "knobs" if w[1] == "noted" => self.noted = (0..12).map(|i| (self.dial_text(i), self.dial_value(i))).collect(),

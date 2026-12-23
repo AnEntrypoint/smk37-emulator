@@ -157,7 +157,7 @@ impl Keyboard {
         Keyboard::around(m)
     }
 
-    fn in_microseconds(&self, cycles: u64) -> u64 { (cycles as u128 * 1_000_000 / self.m.soc.periph.hz as u128) as u64 }
+    pub fn in_microseconds(&self, cycles: u64) -> u64 { (cycles as u128 * 1_000_000 / self.m.soc.periph.hz as u128) as u64 }
     pub fn cable(&mut self, plugged: bool) { if plugged { self.m.soc.usb_plug(); } else { self.m.soc.usb.cable = false; } }
     pub fn cable_pulled_and_controller_silent(&mut self) { self.m.soc.usb.pull_and_fall_silent(); }
     pub fn longest_turn(&self) -> LongestTurn {
@@ -239,7 +239,7 @@ impl Keyboard {
     pub fn send(&mut self, bytes: &[u8]) { self.m.soc.usb.midi_send(bytes); }
     pub fn flash(&self) -> Vec<u8> { self.m.soc.flash.mem.clone() }
     pub fn pads(&self) -> [u32; smk::NPAD] { self.m.soc.periph.smk.pads }
-    pub fn starved(&self) -> u64 { self.m.soc.refill.starved }
+    pub fn starved(&self) -> u64 { self.m.soc.converter.missed }
     pub fn word(&mut self, at: u32) -> u32 { (0..4).fold(0, |v, i| v | (self.m.soc.read8(at + i) as u32) << (8 * i)) }
 
     pub fn forget(&mut self) {
