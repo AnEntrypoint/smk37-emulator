@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 const CALL_AGAIN: Duration = Duration::from_secs(2);
 const STATES: u8 = 0x1C;
+const PLACE_OF_A_LOOP: u8 = 0x11;
 pub const LOOPS: usize = 20;
 
 #[derive(Clone, Debug)]
@@ -21,6 +22,7 @@ pub struct Tie {
     pub down: Traffic,
     pub links: u64,
     pub loops: Option<[u8; LOOPS]>,
+    pub places_told: Vec<usize>,
     pub trouble: String,
 }
 
@@ -31,7 +33,7 @@ pub fn loop_states(message: &[u8]) -> Option<[u8; LOOPS]> {
 
 impl Tie {
     pub fn new(way: Way) -> Tie {
-        Tie { way, link: None, call_at: Instant::now(), calling: None, up: Traffic::default(), down: Traffic::default(), links: 0, loops: None, trouble: String::new() }
+        Tie { way, link: None, call_at: Instant::now(), calling: None, up: Traffic::default(), down: Traffic::default(), links: 0, loops: None, places_told: vec![], trouble: String::new() }
     }
 
     pub fn linked(&self) -> bool { self.link.is_some() }
@@ -95,7 +97,9 @@ impl Tie {
         loop {
             match link.news() {
                 News::Packet(packet) => {
-                    if let Some(states) = self.down.count(&packet).iter().rev().find_map(|m| loop_states(m)) { self.loops = Some(states); }
+                    let messages = self.down.count(&packet);
+                    if let Some(states) = messages.iter().rev().find_map(|m| loop_states(m)) { self.loops = Some(states); }
+                    self.places_told.extend(messages.iter().filter_map(|m| m.strip_prefix(&LINK)?.strip_prefix(&[PLACE_OF_A_LOOP])?.first().map(|n| *n as usize)).filter(|n| *n < LOOPS));
                     central.to_keyboard.push_back(packet);
                 }
                 News::Nothing => break,

@@ -11,11 +11,12 @@ mc loop 3 records
 wait 3200
 wait 300
 light PAD3 red-blink
-wait 700
+wait 1200
 tap PAD3
 mc loop 3 closes in 20000
 wait 300
 light PAD3 green
+mc agrees
 audio never late
 
 case keyboard-restarts-beside-a-playing-mc
@@ -31,7 +32,9 @@ mc on
 mc loop 1 plays
 wait 3200
 wait 300
+mc agrees
 light PAD1 green
+wait 200
 
 case mc-restarts-beside-the-keyboard
 covers pad
@@ -50,3 +53,55 @@ mc loop 2 records
 wait 2000
 tap PAD2
 mc loop 2 closes in 20000
+mc agrees
+
+case both-sides-agree-while-it-is-played
+covers pad
+in M
+tap PAD1
+mc loop 1 records
+mc agrees
+wait 2000
+tap PAD1
+mc loop 1 closes in 20000
+mc agrees
+tap PAD2
+mc loop 2 records
+wait 1600
+tap PAD2
+mc loop 2 closes in 20000
+wait 300
+tap PAD2
+mc loop 2 mutes
+mc agrees
+wait 300
+tap PAD2
+mc loop 2 closes in 20000
+tap REC
+mc loop 3 records
+wait 1000
+tap PAD4
+mc loop 4 records
+mc agrees
+wait 1000
+tap PAD4
+mc loop 4 closes in 20000
+mc agrees
+wait 300
+down PAD4
+wait 3000
+up PAD4
+mc loop 4 is-empty
+mc agrees
+tap UNDO
+mc loop 4 closes in 5000
+mc agrees
+tap PLAY
+wait 1000
+mc loop 1 mutes
+mc agrees
+tap PLAY
+mc loop 1 closes in 20000
+mc agrees
+wait 10000
+mc agrees

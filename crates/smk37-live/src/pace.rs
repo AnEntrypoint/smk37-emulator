@@ -19,6 +19,8 @@ impl Pace {
         Pace { speed: 0.0, lag_ms: 0.0, time_lost_ms: 0.0, slips: 0, real_zero: now, emulated_zero: emulated_us, window: (now, emulated_us) }
     }
 
+    pub fn behind_in_all_ms(&self) -> f64 { self.time_lost_ms + self.lag_ms }
+
     pub fn hold_back(&self, emulated_us: u64) {
         let real_us = self.real_zero.elapsed().as_micros() as u64;
         let ran_us = emulated_us - self.emulated_zero;
@@ -29,7 +31,7 @@ impl Pace {
         let lag = self.real_zero.elapsed().saturating_sub(Duration::from_micros(emulated_us - self.emulated_zero));
         self.lag_ms = lag.as_secs_f64() * 1000.0;
         if lag > FORGIVEN_LAG {
-            self.time_lost_ms += self.lag_ms;
+            self.time_lost_ms += std::mem::take(&mut self.lag_ms);
             self.slips += 1;
             self.real_zero = Instant::now();
             self.emulated_zero = emulated_us;

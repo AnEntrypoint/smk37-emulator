@@ -19,6 +19,7 @@ pub mod partner;
 pub mod picture;
 pub mod play;
 pub mod random;
+pub mod agreement;
 pub mod real_partner;
 pub mod right_of_way;
 pub mod session;

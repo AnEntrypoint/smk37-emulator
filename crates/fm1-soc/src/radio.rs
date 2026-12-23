@@ -9,6 +9,7 @@ pub const INTER_FRAME_US: u64 = 150;
 
 const COLUMNS: usize = 17;
 const SLOT_US: u64 = 625;
+const LONGEST_STALL_US: u64 = 150_000;
 const TRANSMIT_WINDOW_DELAY_US: u64 = 1250;
 const ADVERTISING_ADDRESS: u32 = 0x8E89_BED6;
 const CONTROL_BLOCK_ENABLED: u16 = 0x8000;
@@ -135,6 +136,7 @@ pub struct Radio {
     baseband_registers: [u8; 256],
     baseband_answer: u32,
     dice: u64,
+    stalled_until: u64,
     central_link: usize,
 }
 
@@ -143,7 +145,7 @@ impl Default for Radio {
         Radio {
             on: false, central: Central::default(), counts: Counts::default(), hz: 0, now: 0, words: Default::default(),
             links: vec![Link::default(); LINKS], column_result: 0, enables: 0, pending: 0, second_enables: 0,
-            baseband_registers: [0; 256], baseband_answer: 0, dice: 0x9E37_79B9_7F4A_7C15,
+            baseband_registers: [0; 256], baseband_answer: 0, dice: 0x9E37_79B9_7F4A_7C15, stalled_until: 0,
             central_link: 0,
         }
     }
@@ -195,7 +197,12 @@ impl Radio {
     }
 
     fn lost_on_the_way(&mut self) -> bool {
-        let lost = (self.throw() >> 11) as f64 / (1u64 << 53) as f64 <= self.central.loss && self.central.loss > 0.0;
+        let share = |dice: u64| (dice >> 11) as f64 / (1u64 << 53) as f64;
+        if self.central.stalls > 0.0 && self.now >= self.stalled_until && share(self.throw()) <= self.central.stalls {
+            let long = self.throw() % LONGEST_STALL_US;
+            self.stalled_until = self.now + self.us(long);
+        }
+        let lost = self.now < self.stalled_until || share(self.throw()) <= self.central.loss && self.central.loss > 0.0;
         self.counts.packets_lost += lost as u64;
         lost
     }

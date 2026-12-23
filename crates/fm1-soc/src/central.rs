@@ -57,6 +57,7 @@ pub struct Central {
     pub interval: u16,
     pub longest_attribute: u16,
     pub loss: f64,
+    pub stalls: f64,
     pub clock_error_ppm: i64,
     pub stage: Stage,
     pub name: String,
@@ -90,7 +91,7 @@ pub struct Central {
 impl Default for Central {
     fn default() -> Self {
         Central {
-            wants: false, interval: 9, longest_attribute: 247, loss: 0.0, clock_error_ppm: 20, stage: Stage::Resting,
+            wants: false, interval: 9, longest_attribute: 247, loss: 0.0, stalls: 0.0, clock_error_ppm: 20, stage: Stage::Resting,
             name: String::new(), keyboard_address: None, agreed_attribute: 23, from_keyboard: VecDeque::new(),
             to_keyboard: VecDeque::new(), history: vec![], hz: 0, scanned: false, current_interval: 9,
             anchor: 0, counter: 0, unmapped: 0, update: None, sequence: false, expected: false, in_flight: None,

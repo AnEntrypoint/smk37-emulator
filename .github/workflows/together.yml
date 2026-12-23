@@ -2,7 +2,7 @@ name: together
 on:
   workflow_call:
     inputs:
-      artifact: {type: string, default: '', description: 'artifact of the calling run with package.fwsc and modules.bin; empty takes the public Melodee release'}
+      artifact: {type: string, default: '', description: 'artifact of the calling run with package.fwsc and modules.bin; empty takes the newest build of AnEntrypoint/SMK-420'}
       seconds: {type: string, default: '60'}
   workflow_dispatch:
     inputs:
@@ -28,9 +28,8 @@ jobs:
         with: {name: '${{ inputs.artifact }}', path: meeting}
       - if: inputs.artifact == ''
         run: |
-          from=https://github.com/keremimo/melodee/releases/download/v2.0.0-beta.1
-          curl -fsSL --retry 3 -o meeting/package.fwsc "$from/melodee-smk37-elite-2.0.0-beta.1.fwsc"
-          curl -fsSL --retry 3 -o meeting/modules.bin "$from/melodee-smk37-elite-2.0.0-beta.1-mods.bin"
+          meeting/smk37 fetch --json | tee fetched.json
+          cp "$(jq -r .folder fetched.json)"/package.fwsc "$(jq -r .folder fetched.json)"/symbols.txt meeting/
       - uses: actions/cache@v4
         with:
           path: mc-420/.ccache
