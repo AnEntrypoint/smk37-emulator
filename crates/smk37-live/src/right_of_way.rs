@@ -10,8 +10,9 @@ const LOOKS_AGAIN_AFTER: Duration = Duration::from_millis(200);
 const HOLDS_WITHOUT_A_TOUCH: Duration = Duration::from_secs(600);
 const MARK: &str = "playing-";
 const OUR_NAME: &str = "smk37";
+const HELD: &str = "held.txt";
 const LOW_PRIORITY: i32 = 15;
-const LETS_THEM_GO_ON: &str = r#"player=$1; mark=$2; shift 2; while kill -0 "$player" 2>/dev/null && [ -n "$(find "$mark" -mmin -10 2>/dev/null)" ]; do sleep 0.5; done; kill -CONT "$@" 2>/dev/null"#;
+const LETS_THEM_GO_ON: &str = r#"player=$1; mark=$2; held=$3; shift 3; from=$(date '+%F %T'); while kill -0 "$player" 2>/dev/null && [ -n "$(find "$mark" -mmin -10 2>/dev/null)" ]; do sleep 0.5; done; kill -CONT "$@" 2>/dev/null; echo "$from to $(date '+%F %T'): stopped while somebody played: $*" >> "$held""#;
 
 static THIS_ONE_PLAYS: AtomicBool = AtomicBool::new(false);
 static SAID: AtomicBool = AtomicBool::new(false);
@@ -49,7 +50,7 @@ fn others() -> Vec<i32> {
 fn hold_the_older(mark: &Path) {
     let ids = others();
     if ids.is_empty() { return; }
-    let watcher = Command::new("sh").arg("-c").arg(LETS_THEM_GO_ON).arg("sh").arg(std::process::id().to_string()).arg(mark).args(ids.iter().map(i32::to_string))
+    let watcher = Command::new("sh").arg("-c").arg(LETS_THEM_GO_ON).arg("sh").arg(std::process::id().to_string()).arg(mark).arg(shelf().join(HELD)).args(ids.iter().map(i32::to_string))
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn();
     if watcher.is_err() { return; }
     for id in ids { unsafe { libc::kill(id, libc::SIGSTOP); } }
@@ -71,10 +72,14 @@ fn somebody_plays(folder: &Path, lives: impl Fn(&str) -> bool) -> bool {
 
 pub fn give() {
     if THIS_ONE_PLAYS.load(Ordering::Relaxed) || LOOKED.get().is_some_and(|at| at.elapsed() < LOOKS_AGAIN_AFTER) { return; }
+    let since = Instant::now();
+    let mut waited = false;
     while somebody_plays(&shelf(), |id| Path::new("/proc").join(id).exists()) {
         if !SAID.swap(true, Ordering::Relaxed) { eprintln!("waiting: somebody plays on this computer"); }
+        waited = true;
         std::thread::sleep(LOOKS_AGAIN_AFTER);
     }
+    if waited { eprintln!("waited {:.0} s for somebody who played", since.elapsed().as_secs_f64()); }
     LOOKED.set(Some(Instant::now()));
 }
 

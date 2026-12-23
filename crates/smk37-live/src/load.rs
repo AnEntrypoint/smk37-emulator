@@ -14,24 +14,36 @@ const FULL: [&[u8]; 5] = [&[36, 43], &[60, 67], &[60, 63, 67, 70], &[48, 55, 60,
 const USUAL: [&[u8]; 5] = [&[36], &[], &[60, 63, 67], &[], &[36, 42, 46]];
 const CHANGED_CONTROLS: [u8; 4] = [91, 93, 71, 75];
 const TIMER_TICKS_A_MICROSECOND: f64 = 24.0;
+const AT_ONCE: usize = 4;
 const BEATS: usize = 16;
 const BEATS_BEFORE_THE_NEW_KIT: usize = 4;
 const SOUNDS: usize = 4;
 const DRUM_KEYS: u8 = 12;
 const TURNED_UP: i32 = 40;
+const CLOSED: i32 = -40;
+const OPEN_AT_THE_TOP: i32 = 40;
+const UNTOUCHED: i32 = 0;
 const FILTER_KNOB: u8 = 3;
 const RESONANCE_KNOB: u8 = 4;
 const PHASER_KNOB: u8 = 4;
 const KIT_KNOB: u8 = 7;
 
-struct Set { name: &'static str, notes: [&'static [u8]; 5], drums: usize, shift_ms: u64, turned_up: bool, new_kit: bool }
-const SETS: [Set; 6] = [
-    Set { name: "usual playing", notes: USUAL, drums: 3, shift_ms: 0, turned_up: false, new_kit: false },
-    Set { name: "everything, 4 drums", notes: FULL, drums: 4, shift_ms: 0, turned_up: false, new_kit: false },
-    Set { name: "everything, 12 drums", notes: FULL, drums: 12, shift_ms: 0, turned_up: false, new_kit: false },
-    Set { name: "everything, 12 drums, 3 ms later", notes: FULL, drums: 12, shift_ms: 3, turned_up: false, new_kit: false },
-    Set { name: "everything, 12 drums, filter and phaser turned up on every track", notes: FULL, drums: 12, shift_ms: 0, turned_up: true, new_kit: false },
-    Set { name: "the same from a change of kit on", notes: FULL, drums: 12, shift_ms: 0, turned_up: true, new_kit: true },
+struct Set { name: &'static str, notes: [&'static [u8]; 5], drums: usize, shift_ms: u64, filter: Option<i32>, new_kit: bool }
+const SETS: [Set; 14] = [
+    Set { name: "usual playing", notes: USUAL, drums: 3, shift_ms: 0, filter: None, new_kit: false },
+    Set { name: "everything, 4 drums", notes: FULL, drums: 4, shift_ms: 0, filter: None, new_kit: false },
+    Set { name: "everything, 12 drums", notes: FULL, drums: 12, shift_ms: 0, filter: None, new_kit: false },
+    Set { name: "everything, 12 drums, 3 ms later", notes: FULL, drums: 12, shift_ms: 3, filter: None, new_kit: false },
+    Set { name: "everything, 12 drums, filter and phaser turned up on every track", notes: FULL, drums: 12, shift_ms: 0, filter: Some(CLOSED), new_kit: false },
+    Set { name: "everything, 12 drums, filter and phaser turned up on every track, 3 ms later", notes: FULL, drums: 12, shift_ms: 3, filter: Some(CLOSED), new_kit: false },
+    Set { name: "everything, 12 drums, filter and phaser turned up on every track, 7 ms later", notes: FULL, drums: 12, shift_ms: 7, filter: Some(CLOSED), new_kit: false },
+    Set { name: "the same with the filter as high-pass", notes: FULL, drums: 12, shift_ms: 0, filter: Some(OPEN_AT_THE_TOP), new_kit: false },
+    Set { name: "the same with the filter as high-pass, 3 ms later", notes: FULL, drums: 12, shift_ms: 3, filter: Some(OPEN_AT_THE_TOP), new_kit: false },
+    Set { name: "the same with the filter as high-pass, 7 ms later", notes: FULL, drums: 12, shift_ms: 7, filter: Some(OPEN_AT_THE_TOP), new_kit: false },
+    Set { name: "the same with the filter in the middle, resonance and phaser up", notes: FULL, drums: 12, shift_ms: 0, filter: Some(UNTOUCHED), new_kit: false },
+    Set { name: "the same with the filter in the middle, resonance and phaser up, 3 ms later", notes: FULL, drums: 12, shift_ms: 3, filter: Some(UNTOUCHED), new_kit: false },
+    Set { name: "the same with the filter in the middle, resonance and phaser up, 7 ms later", notes: FULL, drums: 12, shift_ms: 7, filter: Some(UNTOUCHED), new_kit: false },
+    Set { name: "the same from a change of kit on", notes: FULL, drums: 12, shift_ms: 0, filter: Some(UNTOUCHED), new_kit: true },
 ];
 
 struct Costs { at: u32, count: usize }
@@ -85,9 +97,9 @@ impl Longest {
 fn tap(k: &mut Keyboard, button: u8) { k.button(button, true); k.wait(60); k.button(button, false); k.wait(60); }
 fn turn(k: &mut Keyboard, knob: u8, clicks: i32) { for _ in 0..clicks.abs() { k.act(Action::Enc { enc: knob, clicks: clicks.signum() }); k.wait(8); } }
 
-fn turn_up_every_track(k: &mut Keyboard) {
+fn turn_up_every_track(k: &mut Keyboard, filter: i32) {
     for _ in 0..SOUNDS {
-        turn(k, FILTER_KNOB, -TURNED_UP);
+        turn(k, FILTER_KNOB, filter);
         turn(k, RESONANCE_KNOB, TURNED_UP);
         k.button(FX, true);
         k.wait(60);
@@ -102,7 +114,7 @@ fn turn_up_every_track(k: &mut Keyboard) {
         k.key(drum, true);
         k.wait(40);
         k.key(drum, false);
-        turn(k, FILTER_KNOB, -TURNED_UP);
+        turn(k, FILTER_KNOB, filter);
     }
     k.button(FADER_BANK, false);
     k.wait(700);
@@ -122,7 +134,7 @@ fn one(build: &Build, set: &Set, setup: Setup) -> Result<Value, String> {
     k.wait(2500 + set.shift_ms);
     for channel in 0..5u8 { for control in CHANGED_CONTROLS { k.send(&[0xB0 | channel, control, 90]); } }
     k.wait(200);
-    if set.turned_up { turn_up_every_track(&mut k); }
+    if let Some(filter) = set.filter { turn_up_every_track(&mut k, filter); k.wait(set.shift_ms); }
     costs.clear(&mut k);
     let mut longest = Longest { sums: vec![0; costs.count], ..Longest::default() };
     let (mut starved, mut late_before) = (k.starved(), late.map(|at| k.word(at)));
@@ -157,8 +169,10 @@ fn one(build: &Build, set: &Set, setup: Setup) -> Result<Value, String> {
 pub fn measure(build: &Build, bootloader: Option<&'static [u8]>) -> Result<Vec<Value>, String> {
     let setup = Setup { bootloader, ..Setup::strict(true) };
     std::thread::scope(|s| {
-        let all: Vec<_> = SETS.iter().map(|set| s.spawn(move || one(build, set, setup))).collect();
-        all.into_iter().map(|t| t.join().unwrap_or_else(|why| Err(crate::reason(why)))).collect()
+        SETS.chunks(AT_ONCE).flat_map(|some| {
+            let all: Vec<_> = some.iter().map(|set| s.spawn(move || one(build, set, setup))).collect();
+            all.into_iter().map(|t| t.join().unwrap_or_else(|why| Err(crate::reason(why)))).collect::<Vec<_>>()
+        }).collect()
     })
 }
 
@@ -189,6 +203,8 @@ pub fn as_text(sets: &[Value], limit_us: f64) -> String {
         out += &format!("  longest: whole {}, core 0 without waiting {}, core 1 {} ({}): {}\n", core("whole_us"), core("core_0_us"), core("core_1_us"), set["core_1_is"].as_str().unwrap_or(""), if why.is_empty() { format!("within {limit_us:.0} us") } else { format!("WRONG: {}", why.join(", ")) });
         for part in PARTS.iter().filter(|part| !set["parts"][**part].is_null()) { out += &format!("  {part:8} mean {:6.0} us, most {:6.0} us\n", set["parts"][part]["mean_us"].as_f64().unwrap_or(0.0), set["parts"][part]["most_us"].as_f64().unwrap_or(0.0)); }
     }
+    let whole = |set: &Value| set["whole_us"].as_f64().unwrap_or(0.0);
+    if let Some(heaviest) = sets.iter().max_by(|a, b| whole(a).total_cmp(&whole(b))) { out += &format!("heaviest: {}, {:.0} us of {BLOCK_US:.0}, limit {limit_us:.0}\n", heaviest["set"].as_str().unwrap_or(""), whole(heaviest)); }
     out
 }
 
