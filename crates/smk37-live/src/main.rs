@@ -8,7 +8,7 @@ use smk37_live::partner::{Partner, StandIn};
 use smk37_live::real_partner::RealPartner;
 use smk37_live::right_of_way::Playing;
 use smk37_live::session::Session;
-use smk37_live::{cases, chip, compare, delay, flash, load, meet, play, random, steps, time};
+use smk37_live::{cases, chip, compare, delay, flash, load, meet, play, random, right_of_way, steps, time};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::OnceLock;
@@ -243,6 +243,7 @@ fn compared(asked: &Asked) -> Result<Answer, String> {
 }
 
 fn answer(asked: &Asked) -> Result<Answer, String> {
+    if !matches!(asked.verb.as_str(), "play" | "link") && !asked.has("--mc420") { right_of_way::stand_back(); }
     if asked.firmware.is_some() && matches!(asked.verb.as_str(), "time" | "compare") { return Err(format!("{} takes no firmware before it", asked.verb)); }
     match asked.verb.as_str() {
         "flash" => {

@@ -1,12 +1,17 @@
 use crate::builds::shelf;
 use std::cell::Cell;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 const LOOKS_AGAIN_AFTER: Duration = Duration::from_millis(200);
 const HOLDS_WITHOUT_A_TOUCH: Duration = Duration::from_secs(600);
 const MARK: &str = "playing-";
+const OUR_NAME: &str = "smk37";
+const LOW_PRIORITY: i32 = 15;
+const LETS_THEM_GO_ON: &str = r#"player=$1; mark=$2; shift 2; while kill -0 "$player" 2>/dev/null && [ -n "$(find "$mark" -mmin -10 2>/dev/null)" ]; do sleep 0.5; done; kill -CONT "$@" 2>/dev/null"#;
 
 static THIS_ONE_PLAYS: AtomicBool = AtomicBool::new(false);
 static SAID: AtomicBool = AtomicBool::new(false);
@@ -21,6 +26,7 @@ impl Playing {
         let _ = std::fs::create_dir_all(shelf());
         let playing = Playing(mark);
         playing.touched();
+        hold_the_older(&playing.0);
         playing
     }
     pub fn touched(&self) { let _ = std::fs::write(&self.0, ""); }
@@ -28,6 +34,29 @@ impl Playing {
 
 impl Drop for Playing {
     fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+}
+
+fn is_ours(program: &Path) -> bool { program.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.trim_end_matches(" (deleted)") == OUR_NAME) }
+
+fn others() -> Vec<i32> {
+    std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|entry| {
+        let id: i32 = entry.file_name().to_str()?.parse().ok()?;
+        let ours = std::fs::read_link(entry.path().join("exe")).is_ok_and(|program| is_ours(&program));
+        (ours && id as u32 != std::process::id() && !shelf().join(format!("{MARK}{id}")).exists()).then_some(id)
+    }).collect()
+}
+
+fn hold_the_older(mark: &Path) {
+    let ids = others();
+    if ids.is_empty() { return; }
+    let watcher = Command::new("sh").arg("-c").arg(LETS_THEM_GO_ON).arg("sh").arg(std::process::id().to_string()).arg(mark).args(ids.iter().map(i32::to_string))
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn();
+    if watcher.is_err() { return; }
+    for id in ids { unsafe { libc::kill(id, libc::SIGSTOP); } }
+}
+
+pub fn stand_back() {
+    unsafe { if libc::getpriority(libc::PRIO_PROCESS, 0) < LOW_PRIORITY { libc::setpriority(libc::PRIO_PROCESS, 0, LOW_PRIORITY); } }
 }
 
 fn somebody_plays(folder: &Path, lives: impl Fn(&str) -> bool) -> bool {
@@ -52,6 +81,12 @@ pub fn give() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn our_program_is_known_by_its_file_also_when_replaced() {
+        assert!(is_ours(Path::new("/a/here/smk37")) && is_ours(Path::new("/a/here/smk37 (deleted)")));
+        assert!(!is_ours(Path::new("/a/smk37-air")) && !is_ours(Path::new("/smk37/cargo")));
+    }
 
     #[test]
     fn only_a_living_player_holds_the_others_back() {
