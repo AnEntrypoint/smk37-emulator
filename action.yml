@@ -7,5 +7,5 @@ runs:
       env: {HERE: '${{ github.action_path }}'}
       run: |
         beside="$(dirname "$GITHUB_WORKSPACE")/smk37-emulator"
-        rm -rf "$beside"
-        cp -r "$HERE" "$beside"
+        mkdir -p "$beside"
+        cp -r "$HERE/." "$beside/"

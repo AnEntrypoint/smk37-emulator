@@ -8,6 +8,7 @@ use std::path::Path;
 
 const USAGE: &str = "smk37 play <package.fwsc> [--modules file] [--flash file] [--page port] [--mc420 host:port] [--interval units] [--worn] [--strict] [--loss share]
 smk37 probe <package.fwsc> [--modules file] [--worn] [--strict] [--loss share]
+smk37 meet <package.fwsc> [--modules file] [--mc420 host:port] [--seconds n]
 The MC-420's token is read from LAB_TOKEN.";
 
 struct Arguments(Vec<String>);
@@ -58,6 +59,49 @@ fn play(a: &Arguments) -> Result<(), String> {
     }
 }
 
+fn meet(a: &Arguments) -> Result<(), String> {
+    let mut k = started(a)?;
+    k.wait(3000)?;
+    k.bluetooth_visible()?;
+    let way = Way {
+        address: a.value("--mc420").unwrap_or("127.0.0.1:9402").into(),
+        token: std::env::var("LAB_TOKEN").unwrap_or_default(),
+        interval: a.number("--interval", 9),
+        mtu: 247,
+    };
+    let seconds: u64 = a.number("--seconds", 60);
+    let mut session = Session::new(k, Some(way));
+    let began = std::time::Instant::now();
+    while !session.linked() {
+        session.step()?;
+        if began.elapsed().as_secs() > 60 { return Err(format!("no link within a minute: {}", session.trouble)); }
+    }
+    println!("linked after {:.1} s", began.elapsed().as_secs_f64());
+    let zero = session.k.microseconds();
+    let mut beat = 0;
+    while session.k.microseconds() < zero + seconds * 1_000_000 {
+        session.step()?;
+        let due = (session.k.microseconds() - zero) / 250_000;
+        if due > beat {
+            beat = due;
+            let key = 5 + (beat / 2 * 7 % 24) as u8;
+            session.k.act(fm1_soc::Action::Vel { us: 5000 });
+            session.k.act(fm1_soc::Action::Key { id: key, down: beat % 2 == 0 });
+            if beat % 8 == 0 { session.k.act(fm1_soc::Action::Enc { enc: (beat / 8 % 8) as u8, clicks: 1 }); }
+        }
+    }
+    let pace = &session.pace;
+    println!("{:.0} % of real speed, {:.0} ms lost in {} slips", pace.speed * 100.0, pace.time_lost_ms, pace.slips);
+    for (way, t) in [("keyboard to MC-420", &session.up), ("MC-420 to keyboard", &session.down)] {
+        println!("{way}: {} packets, {} bytes, {:?}", t.packets, t.bytes, t.kinds);
+    }
+    println!("{:?}", session.k.m.soc.radio.counts);
+    if !session.linked() || session.links != 1 { return Err(format!("the link broke: {} links, {}", session.links, session.trouble)); }
+    if session.up.of("note") == 0 { return Err("no note left the keyboard".into()); }
+    if session.up.of("HELLO") > 0 && session.down.of("ANNOUNCE") == 0 { return Err("the MC-420 did not answer HELLO".into()); }
+    Ok(())
+}
+
 fn probe(a: &Arguments) -> Result<(), String> {
     let mut k = started(a)?;
     k.wait(5000)?;
@@ -105,6 +149,7 @@ fn main() {
     let done = match a.0.first().map(|s| s.as_str()) {
         Some("play") => play(&a),
         Some("probe") => probe(&a),
+        Some("meet") => meet(&a),
         _ => Err(USAGE.into()),
     };
     if let Err(why) = done {

@@ -17,6 +17,9 @@ pub struct Session {
     pub k: Keyboard,
     pub pace: Pace,
     pub trouble: String,
+    pub up: crate::midi::Traffic,
+    pub down: crate::midi::Traffic,
+    pub links: u64,
     way: Option<Way>,
     link: Option<Mc420>,
     call_at: Instant,
@@ -29,7 +32,7 @@ impl Session {
     pub fn new(k: Keyboard, way: Option<Way>) -> Session {
         let now = Instant::now();
         let at = k.microseconds();
-        Session { k, pace: Pace::default(), trouble: String::new(), way, link: None, call_at: now, real_zero: now, emulated_zero: at, window: (now, at, Duration::ZERO) }
+        Session { k, pace: Pace::default(), trouble: String::new(), up: Default::default(), down: Default::default(), links: 0, way, link: None, call_at: now, real_zero: now, emulated_zero: at, window: (now, at, Duration::ZERO) }
     }
 
     pub fn linked(&self) -> bool { self.link.is_some() }
@@ -83,15 +86,16 @@ impl Session {
         }
         if self.link.is_none() {
             match Mc420::call(&way.address, &way.token, way.interval, way.mtu, &central.name) {
-                Ok(link) => { self.link = Some(link); self.trouble.clear(); }
+                Ok(link) => { self.link = Some(link); self.links += 1; self.trouble.clear(); }
                 Err(why) => { self.trouble = why; return; }
             }
         }
         let link = self.link.as_mut().unwrap();
+        for h in &heard { self.up.count(&h.bytes); }
         let mut lost = heard.iter().any(|h| link.send(&h.bytes).is_err());
         loop {
             match link.news() {
-                News::Packet(packet) => central.to_keyboard.push_back(packet),
+                News::Packet(packet) => { self.down.count(&packet); central.to_keyboard.push_back(packet) }
                 News::Nothing => break,
                 News::Closed => { lost = true; break; }
             }
