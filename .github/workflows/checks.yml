@@ -14,7 +14,8 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - run: cargo test --release --locked -p fm1-core shadow
-      - run: cargo test --release --locked --no-fail-fast -p fm1-soc --lib -- check:: faults::
+      - run: |
+          cargo test --release --locked --no-fail-fast -p fm1-soc --lib -- check:: faults::
       - if: always()
         run: cargo build --release --locked -p fm1-soc --example checked
       - if: always()
