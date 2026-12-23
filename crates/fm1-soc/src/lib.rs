@@ -689,6 +689,19 @@ impl Soc {
         self.boot = Some(boot);
     }
 
+    fn flash_transfer(&mut self) {
+        let Some(due) = self.flash.transfer_due.take() else { return };
+        for at in due.at..due.at.saturating_add(due.bytes) {
+            if due.receives {
+                let byte = self.flash.transfer(0xff);
+                self.write8(at, byte);
+            } else {
+                let byte = self.read8(at);
+                self.flash.transfer(byte);
+            }
+        }
+    }
+
     /// A P33 access done: what it asks of the chip (p33.rs). The watchdog starts its count
     /// when it is switched on or fed, and stops when it is switched off.
     fn p33_event(&mut self) {
@@ -1580,6 +1593,7 @@ impl Soc {
             Region::Spi0 => {
                 self.flash.now = self.periph.cycles;
                 self.flash.write(addr, value);
+                self.flash_transfer();
                 self.sync_xip();
             }
             Region::Iomap | Region::Ana => self.sfr_set(addr, value),
@@ -1935,6 +1949,26 @@ mod tests {
         soc.flash.changed = Some((0xa000, 0xa004));
         soc.sync_xip();
         assert_eq!(soc.read32(XIP_BASE + 0x6000), 0x0403_0201, "written in the plain window: as stored");
+    }
+
+    #[test]
+    fn the_flash_port_reads_into_memory_one_two_and_four_wires_wide() {
+        let mut soc = Soc::new(1 << 16, vec![0xaa; 0x80000]);
+        for i in 0..64 { soc.flash.mem[0x1234 + i] = i as u8 ^ 0x5a; }
+        for (command, wires, dummies) in [(0x03, 0, 0), (0x3b, 1, 2), (0x6b, 2, 4)] {
+            soc.write32(0x500c0, 0);
+            for b in [command, 0x00, 0x12, 0x34] { soc.write32(spiflash::SPI0_BASE + 8, b); }
+            soc.write32(spiflash::SPI0_BASE, 0x5021 | wires << 10);
+            for (at, bytes) in [(RAM_BASE + 0x200, dummies), (RAM_BASE + 0x100, 64)] {
+                if bytes == 0 { continue; }
+                soc.write32(spiflash::SPI0_BASE + 0xc, at);
+                soc.write32(spiflash::SPI0_BASE + 0x10, bytes);
+                assert_ne!(soc.read32(spiflash::SPI0_BASE) & 0x8000, 0);
+            }
+            soc.write32(0x500c0, 1);
+            assert!((0..64).all(|i| soc.read8(RAM_BASE + 0x100 + i) == i as u8 ^ 0x5a), "command {command:#x}");
+            for i in 0..64 { soc.write8(RAM_BASE + 0x100 + i, 0); }
+        }
     }
 
     #[test]

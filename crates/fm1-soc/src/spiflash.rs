@@ -87,7 +87,12 @@ pub struct SpiFlash {
     pub fails_next: Option<Failure>,
     pub remembers: bool,
     pub under_way: Option<UnderWay>,
+    memory_at: u32,
+    pub transfer_due: Option<MemoryTransfer>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryTransfer { pub at: u32, pub bytes: u32, pub receives: bool }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure { NothingDone, HalfDone }
@@ -144,6 +149,8 @@ impl SpiFlash {
             fails_next: None,
             remembers: false,
             under_way: None,
+            memory_at: 0,
+            transfer_due: None,
         }
     }
 
@@ -223,7 +230,7 @@ impl SpiFlash {
     }
 
     /// One byte exchanged on MOSI; returns the byte on MISO.
-    fn transfer(&mut self, out: u8) -> u8 {
+    pub fn transfer(&mut self, out: u8) -> u8 {
         if !self.cs_low {
             return 0xff;
         }
@@ -253,7 +260,7 @@ impl SpiFlash {
             }
             0x05 => (self.wel as u8) << 1 | self.working() as u8,
             0x35 => 0x00,
-            0x03 | 0x0b | 0x20 | 0xd8 | 0x02 => {
+            0x03 | 0x0b | 0x3b | 0x6b | 0x20 | 0xd8 | 0x02 => {
                 if k < 3 {
                     self.addr = (self.addr << 8) | out as u32;
                     if k == 2 {
@@ -264,6 +271,8 @@ impl SpiFlash {
                         }
                     }
                     0xff
+                } else if let (0x3b | 0x6b, dummies) = (self.cmd, if self.cmd == 0x3b { 2 } else { 4 }) {
+                    if k < 3 + dummies { 0xff } else { self.mem[(self.addr as usize + k - 3 - dummies) & (FLASH_SIZE - 1)] }
                 } else if self.cmd == 0x0b && k == 3 {
                     0xff // fast-read dummy byte
                 } else if self.cmd == 0x02 {
@@ -301,6 +310,7 @@ impl SpiFlash {
     /// itself keeps its power, its contents and its write enable.
     pub fn chip_reset(&mut self) {
         (self.con, self.buf, self.cs_low, self.cmd, self.nbytes) = (0, 0, false, 0, 0);
+        (self.memory_at, self.transfer_due) = (0, None);
         self.pending_prog.clear();
     }
 
@@ -330,6 +340,7 @@ impl SpiFlash {
         match addr - SPI0_BASE {
             0x0 => self.con,
             0x8 => self.buf,
+            0xc => self.memory_at,
             _ => 0,
         }
     }
@@ -349,6 +360,11 @@ impl SpiFlash {
                 // dummy out byte); the received byte lands in BUF with PND set
                 let rx = self.transfer(value as u8);
                 self.buf = if self.con & 0x1000 != 0 { rx as u32 } else { value & 0xff };
+                self.con |= 0x8000;
+            }
+            0xc => self.memory_at = value,
+            0x10 => {
+                self.transfer_due = Some(MemoryTransfer { at: self.memory_at, bytes: value & 0xffff, receives: self.con & 0x1000 != 0 });
                 self.con |= 0x8000;
             }
             _ => {}

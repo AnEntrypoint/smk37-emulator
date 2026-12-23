@@ -19,6 +19,7 @@ Sure: high = seen on a unit or in several firmwares; middle = one source or a dr
 | Button lights | 19 positions by lit time; SEQ REC and the red of PLAY were exchanged upstream, corrected | `smk_input.h`: both seen lit on a unit | high | |
 | Screen and shared bus | SPI time in `strict`, a full picture 77 ms at 12 MHz | the divider | middle | screen and pads driven at the same time |
 | Flash (general) | page wrap always; `--worn`: page 0.6 ms, sector 45 ms, block 250 ms, busy bit, commands refused while busy | usual figures of 1 MiB SPI NOR parts, not read from this part's sheet | times low, behaviour high | suspend; reads through the cache while busy |
+| Flash port's memory transfers (general) | ADR and CNT move bytes between RAM and flash, also with the two- and four-wire read commands 3B and 6B; done at once | m-bootloader's `platform.rs` and `SPEC.md` 3.4, which run on units | high for reading | the time they take |
 | Resources of a package (general) | laid at 0xCB000 on an FM-1, at 0x9F000 on an SMK-37; upstream used the FM-1's place for both, so Melodee had no radio program, factory sounds or font on the SMK | `fm1_flash_map.h`, and Melodee's own refusal | high | |
 | Flash identity | B3 60 14 in `smk37`; upstream's SMK board says EB 60 14 | Melodee takes both; the port to the Pro names EB | low | read it from the owner's unit |
 | USB | MIDI and sound, by upstream | released firmwares of several makers | middle | |

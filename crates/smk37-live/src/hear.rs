@@ -1,8 +1,12 @@
 pub const RATE: f32 = 44117.65;
 const FRAME: usize = 441;
+const STEP: usize = FRAME / 2;
+const STEPS_BACK: usize = 3;
+const HEARD_BEFORE: usize = STEPS_BACK * STEP;
+const WINDOW: usize = 1024;
 
 #[derive(Clone, Default)]
-pub struct Sound(pub Vec<f32>);
+pub struct Sound(pub Vec<f32>, Vec<f32>);
 
 fn db(energy: f32) -> f32 { 10.0 * (energy + 1e-12).log10() }
 
@@ -55,11 +59,15 @@ fn bands(from: &[f32]) -> Vec<f32> {
     }).collect()
 }
 
+fn mono(from: &[i16]) -> Vec<f32> { from.chunks_exact(2).map(|s| (s[0] as f32 + s[1] as f32) / 65536.0).collect() }
+
 impl Sound {
-    pub fn stereo(from: &[i16]) -> Sound { Sound(from.chunks_exact(2).map(|s| (s[0] as f32 + s[1] as f32) / 65536.0).collect()) }
+    fn rang_before(&self) -> bool { self.1.len() == HEARD_BEFORE && !Sound(self.1.clone(), vec![]).silent() }
+    pub fn stereo(from: &[i16]) -> Sound { Sound(mono(from), vec![]) }
+    pub fn after(before: &[i16], from: &[i16]) -> Sound { Sound(mono(from), mono(&before[before.len().saturating_sub(2 * HEARD_BEFORE)..])) }
     pub fn part(&self, from_ms: f32, to_ms: f32) -> Sound {
         let at = |ms: f32| ((ms * RATE / 1000.0) as usize).min(self.0.len());
-        Sound(self.0[at(from_ms)..at(to_ms).max(at(from_ms))].to_vec())
+        Sound(self.0[at(from_ms)..at(to_ms).max(at(from_ms))].to_vec(), vec![])
     }
     pub fn loudness(&self) -> f32 { db(self.0.iter().map(|s| s * s).sum::<f32>() / self.0.len().max(1) as f32) }
     pub fn peak(&self) -> f32 { self.0.iter().fold(0.0, |p, s| p.max(s.abs())) }
@@ -114,14 +122,16 @@ impl Sound {
         tone > loudest * 1e-4 && tone > around * 4.0
     }
     pub fn onsets(&self) -> Vec<f32> {
-        let frames: Vec<Vec<f32>> = self.0.chunks(FRAME / 2).map(|_| vec![]).collect();
-        let count = frames.len().saturating_sub(4);
-        let step = FRAME / 2;
+        let step = STEP;
+        let count = self.0.len().div_ceil(step).saturating_sub(4);
+        let first_frames: Vec<Vec<f32>> = if self.rang_before() {
+            let joined = [&self.1[..], &self.0[..self.0.len().min(2 * FRAME)]].concat();
+            (0..STEPS_BACK).map(|i| bands(&joined[i * step..(i * step + 2 * FRAME).min(joined.len())])).collect()
+        } else { vec![vec![0.0; 24]; STEPS_BACK] };
         let spread: Vec<Vec<f32>> = (0..count).map(|i| bands(&self.0[i * step..(i * step + 2 * FRAME).min(self.0.len())])).collect();
         let loudest = spread.iter().flatten().cloned().fold(0.0, f32::max);
         let rise: Vec<f32> = (0..count).map(|i| {
-            let quiet = vec![0.0; 24];
-            let before = if i >= 3 { &spread[i - 3] } else { &quiet };
+            let before = if i >= STEPS_BACK { &spread[i - STEPS_BACK] } else { &first_frames[i] };
             spread[i].iter().zip(before).map(|(now, then)| {
                 let floor = loudest * 1e-4;
                 (db(now + floor) - db(then + floor)).max(0.0)
@@ -139,8 +149,9 @@ impl Sound {
         found
     }
     fn mark(&self, at_ms: f32) -> Vec<f32> {
-        let then = bands(&self.part((at_ms - 15.0).max(0.0), at_ms.max(1.0)).0);
         let blank = at_ms < 5.0;
+        let then = if blank && self.rang_before() { bands(&self.1) } else { bands(&self.part((at_ms - 15.0).max(0.0), at_ms.max(1.0)).0) };
+        let blank = blank && !self.rang_before();
         (0..5).flat_map(|k| {
             let now = bands(&self.part(at_ms + 12.0 * k as f32, at_ms + 12.0 * k as f32 + 20.0).0);
             now.iter().zip(&then).map(|(n, t)| (n - if blank { 0.0 } else { *t }).max(0.0).sqrt()).collect::<Vec<_>>()
@@ -161,18 +172,18 @@ impl Sound {
     }
     pub fn far_from(&self, other: &Sound) -> f32 {
         let shape = |s: &Sound| -> Vec<f32> {
-            let parts: Vec<Vec<f32>> = s.0.chunks(4096).map(bands).collect();
+            let parts: Vec<Vec<f32>> = s.0.chunks(WINDOW / 2).enumerate().map(|(i, _)| bands(&s.0[i * WINDOW / 2..(i * WINDOW / 2 + WINDOW).min(s.0.len())])).collect();
             (0..24).map(|b| db(parts.iter().map(|p| p[b]).sum::<f32>() / parts.len().max(1) as f32 + 1e-7)).collect()
         };
         shape(self).iter().zip(shape(other)).map(|(a, b)| (a - b).abs()).sum::<f32>() / 24.0
     }
     pub fn movement(&self) -> f32 {
-        let steps: Vec<f32> = self.0.chunks(2205).map(|c| Sound(c.to_vec()).loudness().max(-80.0)).collect();
+        let steps: Vec<f32> = self.0.chunks(2205).map(|c| Sound(c.to_vec(), vec![]).loudness().max(-80.0)).collect();
         let mean = steps.iter().sum::<f32>() / steps.len().max(1) as f32;
         (steps.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / steps.len().max(1) as f32).sqrt()
     }
     pub fn colour_moves(&self) -> f32 {
-        let steps: Vec<f32> = self.0.chunks_exact(8192).map(|c| Sound(c.to_vec())).filter(|s| !s.silent()).map(|s| s.brightness().log2()).collect();
+        let steps: Vec<f32> = self.0.chunks_exact(8192).map(|c| Sound(c.to_vec(), vec![])).filter(|s| !s.silent()).map(|s| s.brightness().log2()).collect();
         steps.iter().cloned().fold(f32::MIN, f32::max) - steps.iter().cloned().fold(f32::MAX, f32::min)
     }
 }
@@ -191,7 +202,7 @@ pub fn cents(a: f32, b: f32) -> f32 { 1200.0 * (a / b).log2() }
 mod tests {
     use super::*;
 
-    fn blank(ms: f32) -> Sound { Sound(vec![0.0; (ms * RATE / 1000.0) as usize]) }
+    fn blank(ms: f32) -> Sound { Sound(vec![0.0; (ms * RATE / 1000.0) as usize], vec![]) }
     fn add(to: &mut Sound, at_ms: f32, what: &Sound) {
         let at = (at_ms * RATE / 1000.0) as usize;
         for (i, s) in what.0.iter().enumerate() { if let Some(t) = to.0.get_mut(at + i) { *t += s; } }
@@ -254,6 +265,29 @@ mod tests {
         assert!(!every(&s.onsets(), 4, 500.0));
         add(&mut s, 1085.0, &kick());
         assert!(!every(&s.onsets(), 4, 500.0));
+    }
+
+    #[test]
+    fn what_rang_before_the_recording_is_no_hit() {
+        let whole = saw(65.4, 2400.0, 0.2, 12);
+        let cut = (400.0 * RATE / 1000.0) as usize;
+        let mut s = Sound(whole.0[cut..].to_vec(), whole.0[cut - HEARD_BEFORE..cut].to_vec());
+        assert!(s.onsets().is_empty(), "{:?}", s.onsets());
+        for i in 0..4 { add(&mut s, 348.0 + 500.0 * i as f32, &kick()); }
+        assert!(every(&s.onsets_like(&kick()), 4, 500.0), "{:?}", s.onsets_like(&kick()));
+        let sudden = Sound(whole.0[cut..].to_vec(), vec![0.0; HEARD_BEFORE]);
+        assert_eq!(sudden.onsets(), [0.0]);
+    }
+
+    #[test]
+    fn a_loop_is_the_same_wherever_the_recording_begins() {
+        let mut s = blank(6000.0);
+        for i in 0..12 { add(&mut s, 500.0 * i as f32, &kick()); }
+        for i in 0..24 { add(&mut s, 250.0 * i as f32, &hat(9)); }
+        for i in 0..3 { add(&mut s, 200.0 + 2000.0 * i as f32, &saw(65.4, 250.0, 0.2, 12)); }
+        let one = s.part(0.0, 2000.0);
+        for from in [333.0, 1111.0, 2700.0, 3950.0] { let far = one.far_from(&s.part(from, from + 2000.0)); assert!(far < 1.0, "{from}: {far}"); }
+        assert!(one.far_from(&kick()) > 2.5);
     }
 
     #[test]

@@ -17,6 +17,9 @@ const LINE: u32 = 32;
 const DIAL: u32 = 26;
 const START: u64 = 2000;
 const KNOBS: usize = 8;
+const LIGHT_SEEN_MS: u64 = 60;
+const LIGHT_SETTLES_MS: u64 = 40;
+const LIGHT_LOOK_MS: u64 = 10;
 const CLICKS_SURELY_SEEN: i32 = 12;
 const BUTTONS: [(&str, u8); 18] = [
     ("KB", KNOB_BANK), ("FB", FADER_BANK), ("UNDO", BACK), ("OUT", OUT), ("OCT-", OCTAVE_DOWN), ("OCT+", OCTAVE_UP), ("ARP", ARP), ("REP", NOTE_REPEAT),
@@ -27,6 +30,8 @@ const BUTTONS: [(&str, u8); 18] = [
 pub struct Case { pub name: String, setups: Vec<String>, cold: bool, strict: bool, lines: Vec<String> }
 
 struct Known { shown: u32, drums: Vec<Sound>, base: f32, examine: Option<&'static Examination>, battery: bool }
+
+struct Light { line: String, at: u64, until: Option<u64>, acted: u64 }
 
 struct Look { at: u64, pads: [u32; 16], lamps: Vec<f32> }
 
@@ -47,7 +52,8 @@ struct Player<'a> {
     watched: HashMap<String, f32>,
     late: u64,
     dials: Vec<(u64, [i32; 12])>,
-    lights: Vec<(String, u64, u64)>,
+    lights: Vec<Light>,
+    acted: u64,
     problems: Vec<Problem>,
 }
 
@@ -103,7 +109,7 @@ fn dial_index(name: &str) -> usize { name[1..].parse::<usize>().unwrap() - 1 + i
 impl<'a> Player<'a> {
     fn new(known: &'a Known, package: &'a [u8], flash: &[u8], strict: bool, partners: &'a (dyn Fn() -> Box<dyn Partner> + Sync)) -> Result<Player<'a>, String> {
         Ok(Player { k: Keyboard::on(package, Some(flash), Setup { strict, radio: partners().by_radio(), examine: known.examine, battery: known.battery, ..Default::default() })?, known, package, strict, jack: vec![], starts: vec![], began: HashMap::new(), partner: partners(), heard: vec![],
-            looks: vec![], recordings: HashMap::new(), pressed: HashMap::new(), presses: 0, watched: HashMap::new(), late: 0, dials: vec![], lights: vec![], problems: vec![] })
+            looks: vec![], recordings: HashMap::new(), pressed: HashMap::new(), presses: 0, watched: HashMap::new(), late: 0, dials: vec![], lights: vec![], acted: 0, problems: vec![] })
     }
     fn now(&self) -> u64 { self.k.microseconds() / 1000 }
     fn wrong(&mut self, line: &str, why: String) { let at = self.now(); self.problems.push(Problem { at, text: format!("{line}: {why}") }); }
@@ -147,6 +153,7 @@ impl<'a> Player<'a> {
         }
     }
     fn touch(&mut self, what: &str, down: bool, strength: f32) {
+        self.acted = self.now();
         self.presses += (down && !what.starts_with(['L', 'U']) || down && what == "UNDO") as usize;
         if let Some((_, id)) = BUTTONS.iter().find(|b| b.0 == what) {
             self.k.act(Action::Key { id: smk::BTN0 + id, down });
@@ -184,7 +191,8 @@ impl<'a> Player<'a> {
             self.touch(&what, down, strength);
         }
         self.pass(ms.saturating_sub(at));
-        let heard = Sound::stereo(&self.k.m.soc.periph.audio[from & !1..]);
+        let (before, heard) = self.k.m.soc.periph.audio.split_at(from & !1);
+        let heard = Sound::after(before, heard);
         self.recordings.entry(name.into()).or_default().push(heard);
     }
     fn turn(&mut self, knob: usize, clicks: i32, over: u64) {
@@ -407,17 +415,21 @@ impl<'a> Player<'a> {
             }
         }
     }
-    fn light(&mut self, line: &str, from: u64, to: u64) {
-        let w = words(line);
-        let to = to.max(from + 60).min(from + 900);
+    fn light(&mut self, light: &Light) {
+        let (line, w) = (&light.line, words(&light.line));
+        let (from, to) = match light.until {
+            Some(until) => (light.at, until.max(light.at + LIGHT_SEEN_MS).min(light.at + 900)),
+            None => (light.at.saturating_sub(LIGHT_SEEN_MS).max(light.acted + LIGHT_SETTLES_MS), light.at),
+        };
+        let lamps_from = if light.until.is_some() { from + 40 } else { from };
         let wanted = w[2].as_str();
         let pads: Vec<usize> = if let Some((a, b)) = w[1].split_once("..") { (number(&a[3..]) as usize - 1..number(&b[3..]) as usize).collect() } else if w[1].starts_with("PAD") { vec![number(&w[1][3..]) as usize - 1] } else { vec![] };
         let seen = |from: u64| self.looks.iter().filter(move |l| l.at >= from && l.at <= to);
         let mut wrong = vec![];
         if pads.is_empty() {
             let id = BUTTONS.iter().find(|b| b.0 == w[1]).unwrap().1 as usize;
-            let most = seen(from + 40).map(|l| l.lamps[id]).fold(0.0, f32::max);
-            let least = seen(from + 40).map(|l| l.lamps[id]).fold(1.0, f32::min);
+            let most = seen(lamps_from).map(|l| l.lamps[id]).fold(0.0, f32::max);
+            let least = seen(lamps_from).map(|l| l.lamps[id]).fold(1.0, f32::min);
             let right = match wanted {
                 "off" | "dark" => most < 0.02,
                 "faint" => (0.02..0.34).contains(&most),
@@ -485,6 +497,7 @@ impl<'a> Player<'a> {
         if !case.cold { self.pass(START + if linked { 1500 } else { 0 }); }
         let mut writes = 0;
         let mut at = 0;
+        let mut waiting = 0;
         self.late = self.k.starved();
         while at < case.lines.len() {
             let line = case.lines[at].clone();
@@ -533,7 +546,7 @@ impl<'a> Player<'a> {
                     self.pass(START);
                 }
                 "watch" => self.watch(&line, &w),
-                "light" => { let now = self.now(); self.lights.push((line, now, now)); }
+                "light" => { let now = self.now(); self.lights.push(Light { line, at: now, until: None, acted: self.acted }); waiting += 1; }
                 "screen" => { let screen = self.screen(); let there = screen.contains(w[2].trim_matches('"')); self.check(&line, there == (w[1] == "has"), format!("it says {screen:?}")); }
                 "knob" => self.knob(&line, &w),
                 "writes" => {
@@ -550,12 +563,21 @@ impl<'a> Player<'a> {
                 _ => self.judge(&line, &w),
             }
             let now = self.now();
-            for l in self.lights.iter_mut().filter(|l| l.1 == l.2) { if now > l.1 { l.2 = now; } }
+            let first_waiting = self.lights.len() - waiting;
+            if waiting > 0 && now > self.lights[first_waiting].at {
+                let rests = matches!(w[0].as_str(), "wait" | "beats" | "listen" | "watch");
+                for l in &mut self.lights[first_waiting..] { if rests || l.at < l.acted + LIGHT_SETTLES_MS + LIGHT_LOOK_MS { l.until = Some(now); } }
+                waiting = 0;
+            }
         }
-        if self.lights.iter().any(|l| l.1 == l.2) { self.pass(900); let now = self.now(); for l in self.lights.iter_mut().filter(|l| l.1 == l.2) { l.2 = now; } }
+        if waiting > 0 {
+            self.pass(900);
+            let (now, first_waiting) = (self.now(), self.lights.len() - waiting);
+            for l in &mut self.lights[first_waiting..] { l.until = Some(now); }
+        }
         let brightest = self.looks.iter().flat_map(|l| l.pads).map(strongest).max().unwrap_or(0);
         self.check("pads stay at 48 or below", brightest <= 48, format!("{brightest} at most"));
-        for (line, from, to) in std::mem::take(&mut self.lights) { self.light(&line, from, to); }
+        for light in std::mem::take(&mut self.lights) { self.light(&light); }
     }
 }
 
