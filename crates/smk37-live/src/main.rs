@@ -24,6 +24,7 @@ firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; with
       --share n/of         one share of them       --players n
       --mc420 host:port    against a real MC-420 or its program, one after another, in real time
       --between command    done before every case, to start that program anew
+      --restart command    what the line mc restarts does; --loss share for a poor link
   random               play at random and find what breaks it, --seed n --runs n --seconds n
   cases                list them
   shot [steps]         a picture of screen and pads after the steps, or --at ms
@@ -59,7 +60,7 @@ firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; with
 exit code 0: right, 1: something is wrong, 2: it could not run";
 
 const VERBS: [&str; 15] = ["flash", "delay", "time", "compare", "play", "run", "cases", "shot", "listen", "load", "random", "link", "probe", "fetch", "help"];
-const TAKES_A_VALUE: [&str; 29] = ["--bootloader", "--faults", "--against", "--cuts", "--erase-ms", "--limit", "--script", "--listing", "--disassembly", "--read", "--floats", "--times", "--within", "--mc420", "--midi", "--seconds", "--share", "--players", "--at", "--out", "--loss", "--flash", "--modules", "--interval", "--cases", "--symbols", "--seed", "--runs", "--between"];
+const TAKES_A_VALUE: [&str; 30] = ["--restart", "--bootloader", "--faults", "--against", "--cuts", "--erase-ms", "--limit", "--script", "--listing", "--disassembly", "--read", "--floats", "--times", "--within", "--mc420", "--midi", "--seconds", "--share", "--players", "--at", "--out", "--loss", "--flash", "--modules", "--interval", "--cases", "--symbols", "--seed", "--runs", "--between"];
 const FAULTS_WITHIN_SECONDS: u64 = 60;
 const USB_RATE: u32 = 48_000;
 const SWITCHES: [&str; 8] = ["--battery", "--check", "--go-on", "--usb-audio", "--silent", "--json", "--strict", "--worn"];
@@ -149,7 +150,8 @@ fn run_cases(asked: &Asked) -> Result<Answer, String> {
     let build = asked.build()?;
     let _playing = way.is_some().then(Playing::begin);
     let players = if way.is_some() { 1 } else { asked.players()? };
-    let partners = || -> Box<dyn Partner> { match &way { Some(way) => Box::new(RealPartner::new(way.clone())), None => Box::new(StandIn::default()) } };
+    let (loss, restart) = (asked.number("--loss")?.unwrap_or(0.0), asked.value("--restart").map(str::to_string));
+    let partners = || -> Box<dyn Partner> { match &way { Some(way) => Box::new(RealPartner::new(way.clone(), loss, restart.clone())), None => Box::new(StandIn::default()) } };
     let order = cases::Order { battery: asked.has("--battery"), bootloader: asked.bootloader()?, examine: asked.examination.get().copied(), again: asked.again(&build), build: &build, shelf: &shelf, wanted, share, players, results: asked.results(), partners: &partners, quiet: asked.has("--json"), between: asked.value("--between").map(String::from) };
     let (right, json) = cases::run(&order)?;
     Ok(Answer { right, text: String::new(), json })

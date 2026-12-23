@@ -16,6 +16,7 @@ const LINES: u32 = 6;
 const LINE: u32 = 32;
 const DIAL: u32 = 26;
 const START: u64 = 2000;
+const JOINED: u64 = 3200;
 const KNOBS: usize = 8;
 const SHOWN_WITHIN_MS: u64 = 150;
 const LIGHT_SEEN_MS: u64 = 60;
@@ -518,7 +519,7 @@ impl<'a> Player<'a> {
         for line in &case.lines { if let Some(rest) = line.strip_prefix("preset ") { let w = words(rest); self.k.act(Action::Adc { ch: smk::ANALOG_FADER0 + number(&w[1][1..]) as u8 - 1, value: number(&w[2]) as u16 }); } }
         let linked = matches!(setup, "M" | "A");
         if linked { self.partner.join(); }
-        if !case.cold { self.pass(START + if linked { 1500 } else { 0 }); }
+        if !case.cold { self.pass(START + if linked { JOINED } else { 0 }); }
         let mut writes = 0;
         let mut at = 0;
         let mut waiting = 0;

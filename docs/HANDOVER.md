@@ -17,7 +17,7 @@ How true each part is: [ACCURACY.md](ACCURACY.md).
 
 ## Proven in Actions
 - `emulator.yml`: Melodee 2.0.0-beta.1 for the Elite advertises, links with 247-byte attributes at 11.25 ms, sends and receives notes; 1,942 events, none missed; also with `--worn --loss 0.05`. A key is on the air 12 to 35 ms after the press.
-- `together.yml`: the emulated keyboard beside the MC-420's own program, built from its main branch. Its last run says whether it holds.
+- `together.yml`: the emulated keyboard beside the MC-420's own program, built from its main branch: traffic, then `cases/link.case` (link lost during a take, either side restarted) over a good link and with 5 % loss. Its last run says whether it holds. Here: `tools/meet.sh folder`, with meeting/{smk37,aloop,package.fwsc,symbols.txt} and mc-420 in the folder; `tools/aloop.sh folder start|stop|restart` runs that program alone. All three cases held both ways with 9900747 and aloop d93e3d00 on 2026-12-23. An idle link costs 108 packets, 1.7 kB, in 30 s.
 
 ## With a real MC-420
 
@@ -30,6 +30,5 @@ It needs an image with the lab door (f3ad75fb) and a turn agreed through its que
 - `smk37-air` has not been on the air. It refuses to start while another program offers a Bluetooth MIDI service, as PipeWire does on this computer.
 - V016 (read in its code, to be played through by `smk37 flash`): it keeps the calibration at 0xC1000 if "trimdat" is at 0xC1224 and the pedal's curve rises; without "usrdata" at 0xEAFF8 it erases 0xC0000-0xDFFFF and sets its own area up afresh.
 - `--bootloader file` starts through a real bootloader (`smk37-live/src/boot.rs`, the flash port's memory transfers); compiled and proven only once verbs.yml is green on it.
-- No build of the SMK-420 up to 16874da links to an MC-420: `instrument/controls/far.h` is not called from the firmware, so it never says HELLO, and nothing switches its radio on. The cases with an MC-420 wait for that.
+- The SMK-420 links from 9900747 on. For 2 s after a link begins its pads do nothing on purpose, so cases with an MC-420 begin 3.2 s after joining.
 - `smk37 load` judges the longest block on each core against half a block (362 us). Core 1 is worked out from the jobs until the firmware counts it (a part `far` at the end of `instrument_cost`).
-- The MC-420's program beside `run` over a good and a poor link, with restarts on both sides (artifact aloop-x86_64-ubuntu of mc-420's wifi-clock runs).

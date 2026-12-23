@@ -1,0 +1,52 @@
+case link-lost-during-a-take
+covers pad
+in M
+tap PAD3
+mc loop 3 records
+wait 800
+mc off
+wait 5000
+mc on
+mc loop 3 records
+wait 3200
+wait 300
+light PAD3 red-blink
+wait 700
+tap PAD3
+mc loop 3 closes in 20000
+wait 300
+light PAD3 green
+audio never late
+
+case keyboard-restarts-beside-a-playing-mc
+covers pad
+in M
+tap PAD1
+mc loop 1 records
+wait 2000
+tap PAD1
+mc loop 1 closes in 20000
+power off-on
+mc on
+mc loop 1 plays
+wait 3200
+wait 300
+light PAD1 green
+
+case mc-restarts-beside-the-keyboard
+covers pad
+in M
+tap PAD1
+mc loop 1 records
+wait 2000
+tap PAD1
+mc loop 1 closes in 20000
+mc restarts
+wait 3200
+wait 300
+light PAD1 dark
+tap PAD2
+mc loop 2 records
+wait 2000
+tap PAD2
+mc loop 2 closes in 20000

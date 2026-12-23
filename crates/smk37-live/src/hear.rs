@@ -279,6 +279,58 @@ mod tests {
     }
 
     #[test]
+    fn a_neighbour_is_sought_a_hundredth_wide() {
+        let with = |own: f32, beside: f32, size: f32| { let mut s = tone(4000.0 * own, 1200.0, |_| -20.0); add(&mut s, 0.0, &tone(4000.0 * beside, 1200.0, |_| size)); s.has_tone(4000.0) };
+        for beside in [0.944, 1.059] {
+            for off in [-1.0, 1.0] {
+                assert!(!with(1.0, beside * (1.0 + 0.0108 * off), -20.0), "{beside} {off}: inside");
+                assert!(with(1.0, beside * (1.0 + 0.0134 * off), -20.0), "{beside} {off}: outside");
+            }
+        }
+        for off in [-1.0, 1.0] {
+            assert!(with(1.0 + 0.0108 * off, 0.5, -20.0) && !with(1.0 + 0.0134 * off, 0.5, -20.0), "{off}: the tone itself");
+        }
+    }
+
+    #[test]
+    fn a_hit_is_told_where_it_is() {
+        let hit = tone(1000.0, 200.0, |ms| -10.0 - ms * 0.2);
+        let off: Vec<f32> = (0..20).map(|i| { let at = 300.0 + 1.37 * i as f32; let mut s = blank(900.0); add(&mut s, at, &hit); let found = s.onsets(); assert_eq!(found.len(), 1, "{found:?}"); found[0] - at }).collect();
+        let mean = off.iter().sum::<f32>() / 20.0;
+        assert!(mean.abs() < 1.0 && off.iter().all(|o| o.abs() < 4.0), "{mean} {off:?}");
+    }
+
+    #[test]
+    fn only_the_strong_parts_of_a_hit_must_be_alike() {
+        let hit = |high: f32| { let mut s = tone(500.0, 200.0, |_| -20.0); add(&mut s, 0.0, &tone(3000.0, 200.0, |_| -20.0 + 20.0 * high.log10())); s };
+        let taken_for = |share: f32| { let mut one = blank(500.0); add(&mut one, 100.0, &hit(share)); let mut other = blank(500.0); add(&mut other, 100.0, &hit(1.6)); other.onsets_like(&one).len() };
+        assert_eq!([taken_for(0.17), taken_for(0.235)], [1, 0]);
+    }
+
+    #[test]
+    fn a_swell_is_ten_decibels_in_twenty_milliseconds() {
+        let step = |from: f32, to: f32, over: f32| tone(1000.0, 1000.0, move |ms| from + (to - from) * ((ms - 500.0) / over).clamp(0.0, 1.0)).swells(300.0).iter().filter(|at| **at > 100.0).count();
+        assert_eq!([step(-40.0, -29.2, 1.0), step(-40.0, -30.8, 1.0)], [1, 0]);
+        assert_eq!([step(-40.0, -28.0, 20.0), step(-40.0, -28.0, 30.0)], [1, 0]);
+        assert_eq!([step(-86.0, -75.5, 1.0), step(-91.0, -78.5, 1.0)], [1, 0]);
+        let twice = |apart: f32| tone(1000.0, 1000.0, move |ms| if (300.0..320.0).contains(&ms) || (300.0 + apart..320.0 + apart).contains(&ms) { -20.0 } else { -60.0 }).swells(300.0).iter().filter(|at| **at > 100.0).count();
+        assert_eq!([twice(135.0), twice(96.0)], [2, 1]);
+    }
+
+    #[test]
+    fn a_dip_is_as_deep_and_where_it_is() {
+        let narrow = tone(1000.0, 1500.0, |ms| if (240.0..282.0).contains(&(ms % 500.0)) { -50.0 } else { -20.0 }).dips(500.0);
+        assert!(narrow.1.iter().all(|d| (d - 30.0).abs() < 1.0), "{narrow:?}");
+        let brief = tone(1000.0, 1500.0, |ms| if (250.0..267.0).contains(&(ms % 500.0)) { -50.0 } else { -20.0 }).dips(500.0);
+        assert!(brief.1.iter().all(|d| *d < 16.0), "{brief:?}");
+        let floor = |rest: f32| tone(1000.0, 1500.0, move |ms| { let ms = ms % 500.0; if (200.0..300.0).contains(&ms) { -50.0 } else if (300.0..400.0).contains(&ms) { -50.0 + rest } else { -20.0 } }).dips(500.0).0[0];
+        assert!((floor(0.85) - 300.0).abs() < 11.0 && (floor(1.15) - 250.0).abs() < 11.0, "{} {}", floor(0.85), floor(1.15));
+        let shaped = tone(1000.0, 1000.0, |ms| if (200.0..280.0).contains(&(ms % 500.0)) { -26.0 } else if ms % 500.0 > 440.0 { -14.0 } else { -20.0 });
+        assert!(shaped.dips_after(&[0.0, 500.0]).iter().all(|d| (d - 12.0).abs() < 0.15), "{:?}", shaped.dips_after(&[0.0, 500.0]));
+        assert_eq!([shaped.dips_after(&[0.0, 350.0]).len(), shaped.dips_after(&[0.0, 330.0]).len()], [1, 0]);
+    }
+
+    #[test]
     fn soft_echoes_repeat_in_time() {
         let echoes = |gap: f32| tone(262.0, 2000.0, move |ms| { let n = (ms / gap).floor(); let into = ms - n * gap; -35.0 - 6.0 * n - if into < 12.0 { 20.0 - into * 1.6 } else if into < 70.0 { 0.0 } else { 40.0 } });
         let found = echoes(375.0).swells(375.0);
