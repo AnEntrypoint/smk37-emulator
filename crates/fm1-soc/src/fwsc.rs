@@ -406,10 +406,10 @@ pub fn smk_trim_fill_defaults(flash: &mut [u8]) {
     };
     put(0, &[0; 4]);
     for p in 0..16 {
-        put(0x08 + p * 10, &[50, 550, 720, 850, 950]);
+        put(0x08 + p * 10, &[50u16, 550, 720, 850, 950].map(|v| v + 3 + p as u16));
     }
     for k in 0..37 {
-        put(0xa8 + k * 10, &[5, 640, 800, 920, 980]);
+        put(0xa8 + k * 10, &[5u16, 640, 800, 920, 980].map(|v| v + 3 + k as u16 % 7));
     }
     put(0x21a, &[20, 850, 920, 980, 1010]);
     flash[AT + 0x224..AT + 0x22c].copy_from_slice(b"trimdat\0");

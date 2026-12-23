@@ -27,6 +27,7 @@ firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; with
   cases                list them
   shot [steps]         a picture of screen and pads after the steps, or --at ms
   listen <steps>       play steps and record; again what play recorded
+      --read symbol:bytes  memory of the firmware at the end, also after shot
       --usb-audio          also what a computer records over USB: usb-audio.wav, empty packets
   load                 time of every part of the sound, missed blocks, the longest block on each core;
                        wrong above half a block, or --limit us
@@ -180,6 +181,14 @@ fn steps_of(paths: &[String]) -> Result<Vec<steps::Step>, String> {
     Ok(all)
 }
 
+fn memory_at_the_end(asked: &Asked, build: &Build, k: &mut Keyboard) -> Result<Vec<(String, Vec<u8>)>, String> {
+    asked.options.iter().filter(|(name, _)| name == "--read").map(|(_, wanted)| {
+        let (name, count) = wanted.split_once(':').and_then(|(name, n)| Some((name, n.parse::<u32>().ok()?))).ok_or_else(|| format!("--read {wanted}: it is symbol:bytes"))?;
+        let at = build.symbol(name).ok_or_else(|| format!("{} has no \"{name}\"", build.name))?;
+        Ok((name.to_string(), (0..count).map(|i| fm1_core::Bus::read8(&mut k.m.soc, at + i)).collect()))
+    }).collect()
+}
+
 fn listen(asked: &Asked) -> Result<Answer, String> {
     let mut steps = steps_of(&asked.rest)?;
     let build = asked.build()?;
@@ -200,7 +209,9 @@ fn listen(asked: &Asked) -> Result<Answer, String> {
     let turn = k.longest_turn();
     let text = format!("{text}longest turn of the main loop after the start: {} ms, ended at {} us\n", turn.ms, turn.ended_at_us);
     let text = if usb.is_null() { text } else { format!("{text}usb {usb}\n") };
-    Ok(Answer { right: end.is_ok() && player.starved == 0, text, json: json!({"events": player.events, "files": player.files, "missed": player.starved, "halted": end.err(), "at_us": k.microseconds(), "usb_audio": usb, "longest_turn_ms": turn.ms, "longest_turn_ended_at_us": turn.ended_at_us}) })
+    let memory = memory_at_the_end(asked, &build, &mut k)?;
+    let text = memory.iter().fold(text, |text, (name, bytes)| format!("{text}{name} {}\n", bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ")));
+    Ok(Answer { right: end.is_ok() && player.starved == 0, text, json: json!({"memory": memory.iter().cloned().collect::<std::collections::BTreeMap<_, _>>(), "events": player.events, "files": player.files, "missed": player.starved, "halted": end.err(), "at_us": k.microseconds(), "usb_audio": usb, "longest_turn_ms": turn.ms, "longest_turn_ended_at_us": turn.ended_at_us}) })
 }
 
 fn time_of(asked: &Asked) -> Result<Answer, String> {
