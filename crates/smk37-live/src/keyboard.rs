@@ -1,4 +1,4 @@
-use crate::boot;
+use crate::{boot, right_of_way};
 use crate::examine::Examination;
 use fm1_core::Bus;
 use fm1_soc::machine::{Machine, Options};
@@ -153,6 +153,7 @@ impl Keyboard {
 
     pub fn run_until(&mut self, until_us: u64) -> Result<(), String> {
         while self.microseconds() < until_us {
+            right_of_way::give();
             self.m.run(INSTRUCTIONS_A_LOOK).map_err(|why| format!("the keyboard halted at {} us: {why}", self.microseconds()))?;
             self.leave_the_rom()?;
             self.collect();

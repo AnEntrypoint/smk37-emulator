@@ -6,6 +6,7 @@ use smk37_live::examine::{Examination, Wishes};
 use smk37_live::keyboard::{flash_with_modules, Keyboard, Setup};
 use smk37_live::partner::{Partner, StandIn};
 use smk37_live::real_partner::RealPartner;
+use smk37_live::right_of_way::Playing;
 use smk37_live::session::Session;
 use smk37_live::{cases, chip, compare, delay, flash, load, meet, play, random, steps, time};
 use std::path::PathBuf;
@@ -146,6 +147,7 @@ fn run_cases(asked: &Asked) -> Result<Answer, String> {
     let share = asked.value("--share").map(|s| s.split_once('/').and_then(|(n, of)| Some((n.parse().ok()?, of.parse().ok().filter(|o| *o > 0)?))).ok_or("--share is n/of")).transpose()?;
     let way = asked.value("--mc420").map(|a| Ok::<_, String>(meet::way(a, asked.number("--interval")?.unwrap_or(9)))).transpose()?;
     let build = asked.build()?;
+    let _playing = way.is_some().then(Playing::begin);
     let players = if way.is_some() { 1 } else { asked.players()? };
     let partners = || -> Box<dyn Partner> { match &way { Some(way) => Box::new(RealPartner::new(way.clone())), None => Box::new(StandIn::default()) } };
     let order = cases::Order { battery: asked.has("--battery"), bootloader: asked.bootloader()?, examine: asked.examination.get().copied(), again: asked.again(&build), build: &build, shelf: &shelf, wanted, share, players, results: asked.results(), partners: &partners, quiet: asked.has("--json"), between: asked.value("--between").map(String::from) };
@@ -276,6 +278,7 @@ fn answer(asked: &Asked) -> Result<Answer, String> {
         "link" => {
             let build = asked.build()?;
             let way = meet::way(asked.value("--mc420").ok_or("link needs --mc420 host:port")?, asked.number("--interval")?.unwrap_or(9));
+            let _playing = Playing::begin();
             meet::meet(asked.keyboard(&build, true)?, way, asked.number("--seconds")?.unwrap_or(60))?;
             right(String::new(), Value::Null)
         }

@@ -11,6 +11,7 @@
 - On the shared workstation the finished binary runs (`./smk37` fetches it once, `smk37 update` renews it): play, link, single cases, shot and short listens, a few at a time.
   Builds, whole suites, random runs, long loads and checked runs stay in GitHub Actions; there `uses: AnEntrypoint/smk37-emulator/tool@main` puts it on the path.
 - Results depend on emulated time only. Real time counts in `play`, `link` and cases against a real MC-420, and there the tool says when it could not keep up.
+- While `play`, `link` or a run against an MC-420 is on, every other smk37 on this computer waits (right_of_way.rs): a mark in ~/.cache/smk37 with the process number, for ten minutes after the last touch. Their results stay the same, for they count emulated time.
 - `play` writes everything done to a steps file; `listen` plays it again exactly. Not kept: what a linked MC-420 sent.
 - `smk37 flash` sees the flash after every erase and page program; a cut falls between two of them, and the loader taken from the staged flash has to finish from there.
 - `--bootloader` (boot.rs) plays the ROM: after power and after every chip reset it takes the container from flash 0xA0, checks it, copies the payload to 0x01C02000 and jumps there, RAM otherwise kept.

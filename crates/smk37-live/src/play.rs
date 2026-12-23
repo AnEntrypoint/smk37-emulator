@@ -1,6 +1,7 @@
 use crate::keyboard::{contact_gap_us, Keyboard};
 use crate::midi_ports;
 use crate::picture::{as_seen, screen_rgb, SIDE};
+use crate::right_of_way::Playing;
 use crate::session::Session;
 use crate::sound_card::SoundCard;
 use crate::steps::as_words;
@@ -286,6 +287,8 @@ impl Hands {
 pub struct Wishes { pub silent: bool, pub midi: Option<String>, pub seconds: Option<u64> }
 
 pub fn play(session: &mut Session, wishes: &Wishes) -> Result<Hands, String> {
+    let playing = Playing::begin();
+    let mut touches = 0;
     let mut sound = if wishes.silent { None } else { Some(SoundCard::open()?) };
     let (give_midi, midi) = channel();
     let ports = match midi_ports::listen(wishes.midi.as_deref(), give_midi) { Ok(ports) if ports.is_empty() => "no MIDI keyboard".into(), Ok(ports) => ports.join(", "), Err(why) => why };
@@ -310,6 +313,7 @@ pub fn play(session: &mut Session, wishes: &Wishes) -> Result<Hands, String> {
         }
         while let Ok(message) = midi.try_recv() { hands.midi(&mut session.k, &message); }
         hands.let_go(&mut session.k);
+        if hands.done.len() != touches { touches = hands.done.len(); playing.touched(); }
         if let Err(why) = session.step() { break Err(why); }
         let heard = session.k.take_sound();
         if let Some(card) = &mut sound { card.play(heard); }
