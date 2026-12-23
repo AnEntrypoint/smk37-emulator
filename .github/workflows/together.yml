@@ -7,9 +7,6 @@ on:
   workflow_dispatch:
     inputs:
       seconds: {default: '60'}
-  push:
-    branches: [main]
-    paths: ['crates/fm1-soc/src/radio.rs', 'crates/fm1-soc/src/central.rs', 'crates/smk37-live/**', '.github/workflows/together.yml']
 concurrency: {group: 'together-${{ github.repository }}', cancel-in-progress: true}
 permissions: {contents: read, actions: read}
 jobs:
@@ -20,7 +17,7 @@ jobs:
     env: {GH_TOKEN: '${{ github.token }}'}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with: {repository: AnEntrypoint/mc-420, path: mc-420, fetch-depth: 40, filter: 'blob:none'}
+        with: {repository: AnEntrypoint/mc-420, path: mc-420, fetch-depth: 0, filter: 'blob:none'}
       - uses: AnEntrypoint/smk37-emulator@main
       - run: |
           rustup target add aarch64-unknown-linux-musl
@@ -35,10 +32,18 @@ jobs:
           from=https://github.com/keremimo/melodee/releases/download/v2.0.0-beta.1
           curl -fsSL --retry 3 -o meeting/package.fwsc "$from/melodee-smk37-elite-2.0.0-beta.1.fwsc"
           curl -fsSL --retry 3 -o meeting/modules.bin "$from/melodee-smk37-elite-2.0.0-beta.1-mods.bin"
-      - name: The newest aloop that was built
-        working-directory: mc-420
-        env: {GITHUB_REPOSITORY: AnEntrypoint/mc-420}
-        run: bash tools/ko-sync/fetch-binary.sh HEAD "$GITHUB_WORKSPACE/meeting"
+      - name: The newest aloop that has the lab door
+        run: |
+          gh api "repos/AnEntrypoint/mc-420/actions/artifacts?name=aloop-aarch64-musl&per_page=20" --jq '.artifacts[]|select(.expired|not)|"\(.workflow_run.id) \(.workflow_run.head_sha)"' > meeting/builds
+          while read -r run sha; do
+            git -C mc-420 merge-base --is-ancestor f3ad75fb "$sha" 2>/dev/null || continue
+            gh run download "$run" -R AnEntrypoint/mc-420 -n aloop-aarch64-musl -D meeting
+            chmod 755 meeting/aloop
+            echo "aloop $sha of run $run"
+            exit 0
+          done < meeting/builds
+          echo "::error::mc-420 has no finished build with the lab door yet"
+          exit 1
       - name: They meet
         env: {SECONDS_TOGETHER: "${{ inputs.seconds || '60' }}"}
         run: |
