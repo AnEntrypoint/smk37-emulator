@@ -55,7 +55,8 @@ firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; with
       --go-on              list everything instead of stopping at the first
   --faults seed        power cuts, radio loss, bounce, noise, slow and failing flash in the first --seconds n, 60
 
-  --battery            no USB cable; the steps cable 1 and cable 0 plug and pull it
+  --battery            no USB cable; the steps cable 1 and cable 0 plug and pull it;
+                       cable silent pulls it and the USB controller falls silent too
   --bootloader file    start through this bootloader, as the chip does after power and after every reset: a plain .boot file,
                        or the word shelf for m-bootloader 3.1, fetched if missing; flash --against always uses one
   --out folder  --json  --strict  --worn  --loss share  --flash file  --modules file  --erase-ms n

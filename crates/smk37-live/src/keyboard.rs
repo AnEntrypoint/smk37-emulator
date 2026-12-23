@@ -125,7 +125,7 @@ impl Keyboard {
     }
 
     pub fn loader(from: &Handover, flash: &[u8], setup: Setup) -> Keyboard {
-        let mut m = Machine::from_image(vec![0xFF; 1 << 20], LOADER_HOME, &Options { user: false, ..Setup::default().options() });
+        let mut m = Machine::from_image(vec![0xFF; 1 << 20], LOADER_HOME, &Options { user: true, ..Setup::default().options() });
         m.soc.set_board(Board::Smk37);
         m.soc.flash.jedec = setup.chip.unwrap_or(CHIP);
         m.soc.flash.load(flash);
@@ -137,6 +137,7 @@ impl Keyboard {
         let clocks = [0, CRYSTAL_HZ, PROCESSOR_HZ, 0, 0, 0, 0, 0, 0, 0, 0, 0, RESET_BUTTON];
         for (i, &word) in context.iter().chain(&clocks).enumerate() { m.soc.write32(UPDATER_CONTEXT + 4 * i as u32, word); }
         m.cpu.regs[0] = UPDATER_CONTEXT;
+        (m.cpu.sp, m.cpu.ssp) = (UPDATER_CONTEXT, UPDATER_CONTEXT);
         m.cpu.regs[1] = from.stream_end;
         m.soc.make_real(setup.reality, setup.flash_times);
         m.soc.usb_plug();
@@ -145,6 +146,7 @@ impl Keyboard {
 
     fn in_microseconds(&self, cycles: u64) -> u64 { (cycles as u128 * 1_000_000 / self.m.soc.periph.hz as u128) as u64 }
     pub fn cable(&mut self, plugged: bool) { if plugged { self.m.soc.usb_plug(); } else { self.m.soc.usb.cable = false; } }
+    pub fn cable_pulled_and_controller_silent(&mut self) { self.m.soc.usb.pull_and_fall_silent(); }
     pub fn longest_turn(&self) -> LongestTurn {
         let t = &self.m.soc.turns;
         LongestTurn { ms: self.in_microseconds(t.longest) as f64 / 1000.0, ended_at_us: self.in_microseconds(t.longest_ended_at) }

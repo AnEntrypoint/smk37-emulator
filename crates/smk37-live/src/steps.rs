@@ -58,6 +58,7 @@ impl Player {
         let word = |i: usize| step.words.get(i).map(String::as_str).unwrap_or("");
         let n = |i: usize| word(i).parse::<i64>().map_err(|_| format!("{} {}: number {i} is missing", step.at_us, step.words.join(" ")));
         match word(0) {
+            "cable" if word(1) == "silent" => k.cable_pulled_and_controller_silent(),
             "cable" => k.cable(n(1)? != 0),
             "midi" => k.send(&bytes(word(1))?),
             "key" => { k.act(Action::Key { id: n(1)? as u8, down: n(2)? != 0 }); }

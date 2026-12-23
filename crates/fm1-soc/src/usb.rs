@@ -293,6 +293,8 @@ impl Usb {
         self.trace = std::env::var_os("FM1_USB_TRACE").is_some();
     }
 
+    pub fn pull_and_fall_silent(&mut self) { (self.cable, self.runs_on) = (false, false); }
+
     /// After a chip reset (a fresh `Usb`, plugged again if `self` was): the recording goes on
     /// (what was asked for, the samples so far and their counts).
     pub fn keep_recording(&mut self, old: &mut Usb) {
