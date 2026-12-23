@@ -68,7 +68,7 @@ fn probe(a: &Arguments) -> Result<(), String> {
     for _ in 0..60 {
         k.wait(250)?;
         let central = &k.m.soc.radio.central;
-        for line in &central.history[told..] { println!("  {:8.3} s {line}", k.microseconds() as f64 / 1e6); }
+        for line in central.history[told..].iter().take(6) { println!("  {:8.3} s {line}", k.microseconds() as f64 / 1e6); }
         told = central.history.len();
         if central.stage == Stage::Ready { break; }
     }
@@ -94,7 +94,7 @@ fn probe(a: &Arguments) -> Result<(), String> {
     let loudest = k.m.soc.periph.audio[before..].iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
     println!("a note sent by radio: peak {loudest}; slowest key {slowest} us; {:?}", k.m.soc.radio.counts);
     k.wait(20_000)?;
-    println!("20 s later: {:?}, {:?}, {:?}", k.m.soc.radio.central.stage, k.m.soc.radio.counts, k.m.soc.radio.central.history);
+    println!("20 s later: {:?}, {:?}, {:?}", k.m.soc.radio.central.stage, k.m.soc.radio.counts, k.m.soc.radio.central.history.iter().rev().take(12).collect::<Vec<_>>());
     if slowest == 0 { return Err("no key was heard over the radio".into()); }
     if k.m.soc.radio.central.stage != Stage::Ready { return Err("the link did not last".into()); }
     Ok(())

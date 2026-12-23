@@ -342,7 +342,7 @@ impl Radio {
         let heard = !self.lost_on_the_way();
         let reply = if heard { self.central.heard_advertising(kind, &payload, end) } else { AdvertisingReply::Nothing };
         let gap = self.us(INTER_FRAME_US);
-        let receiver = if kind & 0x40 != 0 { 0x80 } else { 0 };
+        let receiver = if kind & 0x10 != 0 { 0x80 } else { 0 };
         match reply {
             AdvertisingReply::Nothing => {}
             AdvertisingReply::ScanRequest(request) => {
