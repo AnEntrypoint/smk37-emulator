@@ -67,7 +67,7 @@ const FADER_ADDR: [usize; 4] = [3, 0, 1, 2];
 /// The button LEDs (LED k = button k; 18 a spare): group, bit in the word (docs/01 5.5).
 const LEDS: [(u8, u8); 19] = [
     (0, 12), (1, 2), (0, 0), (1, 0), (0, 13), (1, 13), (0, 2), (0, 1), (0, 9), (0, 8), (0, 11), (0, 10), (1, 1),
-    (1, 9), (1, 8), (1, 10), (1, 12), (1, 14), (1, 11),
+    (1, 9), (1, 8), (1, 10), (1, 12), (1, 11), (1, 14),
 ];
 pub const NLED: usize = 19;
 
@@ -82,6 +82,9 @@ pub struct Panel {
     pub down: [bool; NKEY + NBTN],
     /// cycle the second contact of each key closes at (u64::MAX: open)
     c2_at: [u64; NKEY],
+    pub reality: crate::reality::Reality,
+    changed_at: [u64; NKEY + NBTN],
+    tick_hz: u64,
     /// the pads' colours, 0xRRGGBB, from the last LED frame
     pub pads: [u32; NPAD],
     pub pad_frames: u64,
@@ -101,6 +104,9 @@ impl Default for Panel {
             latched: u32::MAX,
             down: [false; NKEY + NBTN],
             c2_at: [u64::MAX; NKEY],
+            reality: Default::default(),
+            changed_at: [0; NKEY + NBTN],
+            tick_hz: 240_000_000,
             pads: [0; NPAD],
             pad_frames: 0,
             analog: [[0; 8], [0; 8], [0, 0, 0, 0, PITCH_REST, MOD_REST, 985, 640]],
@@ -169,6 +175,7 @@ impl Panel {
         if i >= NKEY + NBTN {
             return;
         }
+        if self.down[i] != down { self.changed_at[i] = now; }
         self.down[i] = down;
         if i < NKEY {
             self.c2_at[i] = if down { now + vel } else { u64::MAX };
@@ -186,6 +193,9 @@ impl Panel {
         };
         if w >> 16 == 0xffff {
             return 0;
+        }
+        if self.reality != crate::reality::Reality::default() {
+            return self.worn_rows(now, (0..16).filter(|&c| sel(c << 4)).fold(0, |s, c| s | 1 << c), enc);
         }
         let mut rows = 0u32;
         let mut close = |code: u8| {
@@ -216,6 +226,59 @@ impl Panel {
             }
         }
         rows
+    }
+
+    pub fn set_reality(&mut self, reality: crate::reality::Reality, tick_hz: u64) {
+        self.reality = reality;
+        self.tick_hz = tick_hz;
+    }
+
+    fn worn_rows(&self, now: u64, columns: u32, enc: impl Fn(usize) -> (bool, bool)) -> u32 {
+        let r = &self.reality;
+        let since_us = |at: u64| (now.saturating_sub(at) as u128 * 1_000_000 / self.tick_hz as u128) as u64;
+        let mut closed = [0u8; 2 * NKEY + NBTN + 2 * NENC];
+        let mut n = 0;
+        let mut close = |code: u8, is: bool| if is { closed[n] = code; n += 1; };
+        for k in 0..NKEY {
+            let since = since_us(self.changed_at[k]);
+            if self.down[k] {
+                close(KEY_C1[k], crate::reality::bouncing(true, KEY_C1[k], since, r.bounce_us));
+                let second = now >= self.c2_at[k];
+                close(KEY_C2[k], second && crate::reality::bouncing(true, KEY_C2[k], since_us(self.c2_at[k]), r.bounce_us));
+            } else if self.changed_at[k] != 0 {
+                let travel = r.release_travel_us as u64;
+                close(KEY_C2[k], crate::reality::bouncing(false, KEY_C2[k], since, r.bounce_us));
+                close(KEY_C1[k], since < travel || crate::reality::bouncing(false, KEY_C1[k], since - travel, r.bounce_us));
+            }
+        }
+        for (b, (code, _)) in BUTTONS.iter().enumerate() {
+            let at = self.changed_at[NKEY + b];
+            close(*code, if at == 0 { self.down[NKEY + b] } else { crate::reality::bouncing(self.down[NKEY + b], *code, since_us(at), r.bounce_us) });
+        }
+        for (i, ab) in ENC_AB.iter().enumerate() {
+            let (a, b) = enc(i);
+            close(ab[0], a);
+            close(ab[1], b);
+        }
+        if !r.diodes { return crate::reality::ghosts(columns, &closed[..n]); }
+        closed[..n].iter().filter(|c| columns >> (*c >> 4) & 1 != 0).fold(0, |rows, c| rows | 1 << (c & 15))
+    }
+
+    pub fn adc_at(&self, ch: u32, now: u64) -> Option<u16> {
+        let ideal = self.adc(ch)? as i32;
+        let r = &self.reality;
+        if *r == crate::reality::Reality::default() { return Some(ideal as u16); }
+        let address = self.mux() as usize;
+        let hardest = self.analog[..2].iter().flatten().copied().max().unwrap_or(0) as i32;
+        let level = match (ch, address) {
+            (2, 0..=3) => {
+                let (low, high) = (r.fader_ends.0 as i32, r.fader_ends.1 as i32);
+                low + ideal * (high - low) / 1023 - hardest * r.pad_leak as i32 / 1023
+            }
+            (1 | 8, _) => ideal.max(r.pad_rest as i32),
+            _ => ideal,
+        };
+        Some(r.noisy(level.clamp(0, 1023) as u16, now, (ch as u64) << 8 | address as u64))
     }
 
     /// The analog muxes' address (the latched word's bits 5..3).

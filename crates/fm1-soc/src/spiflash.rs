@@ -79,6 +79,23 @@ pub struct SpiFlash {
     pub ops: u32,
     /// FM1_FLASH_CUT: the op that is cut half way; none reach the chip after it
     pub cut_at: Option<u32>,
+    pub now: u64,
+    pub hz: u64,
+    pub times: Option<FlashTimes>,
+    pub busy_until: u64,
+    pub refused_while_busy: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlashTimes {
+    pub page_us: u64,
+    pub sector_us: u64,
+    pub block_us: u64,
+}
+
+impl FlashTimes {
+    pub const TYPICAL: FlashTimes = FlashTimes { page_us: 600, sector_us: 45_000, block_us: 250_000 };
+    pub const SLOWEST: FlashTimes = FlashTimes { page_us: 3_000, sector_us: 300_000, block_us: 1_500_000 };
 }
 
 impl Default for SpiFlash {
@@ -105,6 +122,11 @@ impl SpiFlash {
             revision: 0,
             ops: 0,
             cut_at: std::env::var("FM1_FLASH_CUT").ok().and_then(|v| v.parse().ok()),
+            now: 0,
+            hz: 240_000_000,
+            times: None,
+            busy_until: 0,
+            refused_while_busy: 0,
         }
     }
 
@@ -115,6 +137,14 @@ impl SpiFlash {
     }
 
     pub fn busy(&self) -> bool { self.cs_low }
+
+    fn working(&self) -> bool { self.times.is_some() && self.now < self.busy_until }
+
+    fn takes(&mut self, us: impl Fn(FlashTimes) -> u64) {
+        if let Some(times) = self.times {
+            self.busy_until = self.now + (us(times) as u128 * self.hz as u128 / 1_000_000) as u64;
+        }
+    }
 
     pub fn set_cs(&mut self, low: bool) {
         if !low && self.cs_low && self.trace && self.nbytes > 0 {
@@ -127,6 +157,14 @@ impl SpiFlash {
         }
         if !low && self.cs_low && self.cmd == 0x02 {
             // page program commits on CS release
+            self.takes(|t| t.page_us);
+            let first = self.addr as usize & 0xff;
+            if first + self.pending_prog.len() > 256 {
+                let mut page = [0xffu8; 256];
+                for (i, b) in self.pending_prog.iter().enumerate() { page[(first + i) & 0xff] = *b; }
+                self.pending_prog = page.to_vec();
+                self.addr &= !0xff;
+            }
             let n = match self.op() { Some(true) => self.pending_prog.len(), Some(false) => self.pending_prog.len() / 2, None => 0 };
             for (i, b) in self.pending_prog.iter().take(n).enumerate() {
                 let a = (self.addr as usize + i) & (FLASH_SIZE - 1);
@@ -153,6 +191,11 @@ impl SpiFlash {
         if i == 0 {
             self.cmd = out;
             self.addr = 0;
+            if self.working() && !matches!(out, 0x05 | 0x35) {
+                self.refused_while_busy += 1;
+                self.cmd = 0;
+                return 0xff;
+            }
             match out {
                 0x06 => self.wel = true,
                 0x04 => self.wel = false,
@@ -167,7 +210,7 @@ impl SpiFlash {
                 // 4 dummy bytes then a 16-byte unique id
                 if k < 4 { 0xff } else { [0x46, 0x4d, 0x31, 0x2d][(k - 4) & 3] }
             }
-            0x05 => if self.wel { 0x02 } else { 0x00 },
+            0x05 => (self.wel as u8) << 1 | self.working() as u8,
             0x35 => 0x00,
             0x03 | 0x0b | 0x20 | 0xd8 | 0x02 => {
                 if k < 3 {
@@ -227,6 +270,7 @@ impl SpiFlash {
             return;
         }
         let n = match self.op() { Some(true) => size, Some(false) => size / 2, None => 0 };
+        self.takes(|t| if size > 0x1000 { t.block_us } else { t.sector_us });
         let base = (self.addr as usize) & !(size - 1) & (FLASH_SIZE - 1);
         self.wel = false;
         if n == 0 {

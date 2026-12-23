@@ -39,7 +39,10 @@ pub mod periph;
 mod ram;
 pub mod refill;
 pub mod smk;
-mod spiflash;
+pub mod spiflash;
+pub mod central;
+pub mod radio;
+pub mod reality;
 pub mod usb;
 
 pub use lcd::{write_bmp, Lcd};
@@ -397,6 +400,7 @@ pub struct Soc {
     pub hwsrc: hwsrc::HwSrc,
     /// USB0 and, with a cable (`usb_plug`), a host on the other end (usb.rs).
     pub usb: usb::Usb,
+    pub radio: radio::Radio,
     /// Exact skipping of cpu0's polling loops (`machine::run_blocks`).
     pub loop_skip: machine::LoopSkip,
     /// Chip resets so far (the watchdog's, PR_PWR's: p33.rs), and the cause of one to come
@@ -577,6 +581,7 @@ impl Soc {
             hweq: hweq::HwEq::new(),
             hwsrc: Default::default(),
             usb: Default::default(),
+            radio: Default::default(),
             // (FM1_TRACE: a trace shows every instruction as it runs, not a probe's)
             loop_skip: machine::LoopSkip::new(std::env::var_os("FM1_NO_LOOPSKIP").is_none() && std::env::var_os("FM1_TRACE").is_none()),
             resets: 0,
@@ -647,6 +652,8 @@ impl Soc {
         if old.cable {
             self.usb.plug(self.periph.hz);
         }
+        self.radio.chip_reset();
+        self.radio_changed();
         self.usb.keep_recording(&mut old); // (a computer's recording goes on across the reset)
         (self.paused, self.lock_owner, self.cpu1_release, self.cpu1_released_once, self.crc) = ([false; 2], None, false, false, 0);
         (self.cpu1_idle, self.cpu1_fault) = (false, None);
@@ -718,7 +725,8 @@ impl Soc {
         match self.region(addr) {
             Region::Xip | Region::XipFlash | Region::Ram | Region::Ovl | Region::Sram2 => true,
             Region::Usb => self.usb.pure(addr),
-            Region::Irqc | Region::Iomap | Region::Clk | Region::Ana | Region::Bt | Region::Dbg | Region::Guard => true,
+            Region::Irqc | Region::Iomap | Region::Clk | Region::Ana | Region::Dbg | Region::Guard => true,
+            Region::Bt => !self.radio.on,
             Region::Spi2 | Region::Crc | Region::P33 | Region::Alnk | Region::Uart1 | Region::Sfcenc => true,
             // the tick counter's word counts the clock
             Region::Irqc2 => addr != 0x1eef0f0,
@@ -808,6 +816,12 @@ impl Soc {
             self.periph.set_usb_irqs(u.irq_lines());
             self.usb = u;
         }
+        if due.radio {
+            let mut radio = std::mem::take(&mut self.radio);
+            radio.run(self);
+            self.radio = radio;
+            self.radio_changed();
+        }
         if let Some((adr, words)) = due.audio_half {
             if self.audio_trace {
                 eprintln!("half {} ms {}", self.periph.ms(), self.periph.cycles);
@@ -821,6 +835,21 @@ impl Soc {
             self.refill.half(adr, &half);
             self.refill.buf = half;
         }
+    }
+
+    pub fn radio_on(&mut self) {
+        self.radio.switch_on(self.periph.hz, self.periph.cycles);
+        self.radio_changed();
+    }
+
+    pub fn make_real(&mut self, reality: reality::Reality, flash_times: Option<spiflash::FlashTimes>) {
+        let hz = self.periph.hz;
+        self.periph.smk.set_reality(reality, hz);
+        (self.flash.hz, self.flash.times) = (hz, flash_times);
+    }
+
+    fn radio_changed(&mut self) {
+        self.periph.set_radio(self.radio.next(), self.radio.irq_lines());
     }
 
     /// A USB cable to a host (usb.rs): the SIE answers, and a frame every millisecond.
@@ -1409,7 +1438,7 @@ impl Soc {
             // within 2 KiB and below its own .bd_base + 1088, bulk buffers within 32 KiB; with
             // V13's base kept, the SMK-37 firmware's check failed and it reset.
             Region::Bt => {
-                if addr == 0x2fc44 { self.bt_window } else { 0 }
+                if addr == 0x2fc44 { self.bt_window } else if self.radio.on { self.radio.read(addr, self.periph.cycles) } else { 0 }
             }
             // EMU_MSG: its causes only (what was written is not kept)
             Region::Irqc2 if addr == 0x1eef0d4 => self.emu_cause,
@@ -1459,6 +1488,7 @@ impl Soc {
             Region::HwDsp => self.hwdsp.read(addr, self.unit_clock()),
             Region::HwEq => self.hweq.read(addr, self.unit_clock()),
             Region::HwSrc => self.hwsrc.read(addr, self.unit_clock()),
+            Region::Unknown if addr == 0x3101c && self.radio.on => self.radio.baseband_port_read(),
             Region::Unknown => {
                 if addr < NULL_PAGE {
                     self.bus_invalid(4); // a read of the NULL page (DBG_MSG bit 4, AXI read)
@@ -1524,6 +1554,7 @@ impl Soc {
                 // PD0 drives the flash chip select; PA1/PA3/PA4 clock the
                 // key-matrix shift registers
                 if addr == 0x500c0 {
+                    self.flash.now = self.periph.cycles;
                     self.flash.set_cs(value & 1 == 0);
                     self.sync_xip();
                 }
@@ -1543,6 +1574,7 @@ impl Soc {
                 }
             }
             Region::Spi0 => {
+                self.flash.now = self.periph.cycles;
                 self.flash.write(addr, value);
                 self.sync_xip();
             }
@@ -1554,6 +1586,9 @@ impl Soc {
             Region::Bt => {
                 if addr == 0x2fc44 {
                     self.bt_window = value;
+                } else if self.radio.on {
+                    self.radio.write(addr, value, self.periph.cycles);
+                    self.radio_changed();
                 }
             }
             Region::Clk => {
@@ -1577,6 +1612,11 @@ impl Soc {
                 self.sfr_set(addr, value)
             }
             Region::Uart1 | Region::Adc | Region::Timer => {
+                if addr == 0x12118 {
+                    let from = self.sfr_get(0x12114);
+                    let bytes: Vec<u8> = (0..value.min(1024)).map(|i| self.read8(from.wrapping_add(i))).collect();
+                    self.periph.jack_send(&bytes);
+                }
                 if !self.periph.write(addr, value) {
                     self.sfr_set(addr, value);
                 }

@@ -29,7 +29,7 @@
 //!   DMA, written bit 7 latches the bytes received since the last latch into HRXCNT (+0x28),
 //!   written bits 10/12/13 clear the timeout / RX / TX pendings (bits 11/14/15). RX pending =
 //!   RXCNT bytes since the last latch, timeout = OTCNT UART clocks (48 MHz) of silence after a
-//!   byte; IRQ 20. A TX DMA (TXCNT written) finishes at once: no TX pin on the board;
+//!   byte; IRQ 20. A TX DMA (TXCNT written) takes the wire time; an FM-1 has no pin for it, an SMK-37 has its jack (jack_out);
 //! * the key/encoder matrix: 11 columns from two 74HC595s (PA4 SER, PA3
 //!   SRCLK, PA1 RCLK, MSB first, a low bit selects the column), rows PA0,
 //!   PA5-PA8, PB7 with pull-ups (low = closed).
@@ -108,6 +108,8 @@ struct Uart {
     q: VecDeque<u8>,
     next: u64,
     ot_next: u64,
+    tx_done_at: u64,
+    tx_divider: u32,
     /// Bytes dropped: arrived with the UART off or without a ring, or past the queue's cap.
     dropped: u64,
 }
@@ -272,6 +274,8 @@ pub struct Periph {
     pub(crate) usb_next: u64,
     pub(crate) usb_period: u64,
     usb_sof_irq: bool,
+    radio_next: u64,
+    radio_irqs: (bool, bool),
     usb_ctrl_irq: bool,
     /// The cycle the watchdog runs out at (p33.rs; MAX: stopped).
     pub(crate) wdt_at: u64,
@@ -321,6 +325,8 @@ pub struct Periph {
     adc_sample: u16,
     /// Scheduled front-panel actions: (cycle, action).
     pub script: VecDeque<(u64, Action)>,
+    pub jack_out: Vec<(u64, u8)>,
+    pub jack_overrun: u64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -434,6 +440,8 @@ impl Default for Periph {
             usb_next: u64::MAX,
             usb_period: 0,
             usb_sof_irq: false,
+            radio_next: u64::MAX,
+            radio_irqs: (false, false),
             usb_ctrl_irq: false,
             wdt_at: u64::MAX,
             tmr: [Tmr { next: u64::MAX, ..Default::default() }; 4],
@@ -466,6 +474,8 @@ impl Default for Periph {
             smk_vel_us: 3000,
             adc_sample: 0,
             script: VecDeque::new(),
+            jack_out: Vec::new(),
+            jack_overrun: 0,
         }
     }
 }
@@ -480,6 +490,7 @@ pub struct Due {
     pub uart_rx: Option<(u32, u8)>,
     /// A USB frame is due (the SoC runs the host's millisecond: usb.rs).
     pub usb_frame: bool,
+    pub radio: bool,
     /// The watchdog ran out (the SoC resets the chip).
     pub wdt: bool,
 }
@@ -561,7 +572,8 @@ impl Periph {
     /// The next cycle at which something timed happens.
     fn next_event(&self) -> u64 {
         let mut n = self.t5_next.min(self.alnk_next).min(self.tick_next).min(self.spi2_next).min(self.adc_next).min(self.spi1_irq_at);
-        n = n.min(self.uart.next).min(self.uart.ot_next).min(self.usb_next).min(self.wdt_at);
+        n = n.min(self.uart.next).min(self.uart.ot_next).min(self.usb_next).min(self.wdt_at).min(self.radio_next);
+        if self.uart.tx_done_at != 0 { n = n.min(self.uart.tx_done_at); }
         for t in &self.tmr {
             n = n.min(t.next);
         }
@@ -646,6 +658,15 @@ impl Periph {
         if self.cycles >= self.uart.next {
             due.uart_rx = self.uart_receive();
         }
+        if self.cycles >= self.radio_next {
+            due.radio = true;
+            self.radio_next = u64::MAX;
+        }
+        if self.uart.tx_done_at != 0 && self.cycles >= self.uart.tx_done_at {
+            self.uart.tx_done_at = 0;
+            self.uart.tpnd = true;
+            self.uart_update();
+        }
         if self.cycles >= self.usb_next {
             due.usb_frame = true;
             self.usb_next += self.usb_period;
@@ -722,6 +743,8 @@ impl Periph {
             board: old.board,
             smk: old.smk,
             smk_vel_us: old.smk_vel_us,
+            jack_out: old.jack_out,
+            jack_overrun: old.jack_overrun,
             script: old.script,
             ..Default::default()
         };
@@ -790,6 +813,21 @@ impl Periph {
     }
 
     // ---- UART1 (MIDI IN) ------------------------------------------------------
+
+    pub(crate) fn jack_send(&mut self, bytes: &[u8]) {
+        if self.uart.con0 & 1 == 0 || bytes.is_empty() {
+            self.uart.tpnd = true;
+            self.uart_update();
+            return;
+        }
+        if self.uart.tx_done_at != 0 { self.jack_overrun += 1; }
+        let bit = (self.uart.tx_divider as u64 + 1) * 4;
+        let byte = ((bit * MIDI_BYTE_BITS) as u128 * self.hz as u128 / 48_000_000) as u64;
+        let from = self.cycles.max(self.uart.tx_done_at);
+        for (i, &b) in bytes.iter().enumerate() { self.jack_out.push((from + byte * (i as u64 + 1), b)); }
+        self.uart.tx_done_at = from + byte * bytes.len() as u64;
+        self.next_due = 0;
+    }
 
     fn midi_byte_time(&self) -> u64 {
         (self.hz * MIDI_BYTE_BITS / MIDI_BAUD).max(1)
@@ -873,7 +911,12 @@ impl Periph {
     pub fn any_pending(&self) -> bool {
         self.t5_pending || self.alnk_pend & 0xf0 != 0 || self.ilat != 0 || self.tick_pending || self.spi1_pending || self.exc_pending
             || self.tmr.iter().any(|t| t.pending) || self.adc_irq || self.spi2_pending || self.uart_irq
-            || self.usb_sof_irq || self.usb_ctrl_irq
+            || self.usb_sof_irq || self.usb_ctrl_irq || self.radio_irqs.0 || self.radio_irqs.1
+    }
+
+    pub(crate) fn set_radio(&mut self, next: u64, irqs: (bool, bool)) {
+        (self.radio_next, self.radio_irqs) = (next, irqs);
+        self.next_due = 0;
     }
 
     pub(crate) fn set_usb_irqs(&mut self, (sof, ctrl): (bool, bool)) {
@@ -938,6 +981,12 @@ impl Periph {
         }
         if self.usb_ctrl_irq {
             consider(IRQ_USB_CTRL);
+        }
+        if self.radio_irqs.0 {
+            consider(crate::radio::IRQ_RECEIVED);
+        }
+        if self.radio_irqs.1 {
+            consider(crate::radio::IRQ_EVENT);
         }
         for (i, t) in self.tmr.iter().enumerate() {
             if t.pending {
@@ -1154,14 +1203,14 @@ impl Periph {
                             // SMK-37: sampled now, from the mux address latched now; done ~40 us
                             // later (the hardware map's SMK timing), IRQ 24 then if enabled
                             let ch = (v >> 8) & 0xf;
-                            self.adc_sample = self.smk.adc(ch).unwrap_or(self.adc_value[ch as usize]);
+                            self.adc_sample = self.smk.adc_at(ch, self.cycles).unwrap_or(self.adc_value[ch as usize]);
                             self.adc_done = false;
                             self.adc_irq = false;
                             self.adc_next = self.cycles + (self.hz / 25_000).max(1);
                             self.next_due = 0;
                         } else {
                             let ch = (v >> 8) & 0xf;
-                            self.adc_sample = self.row_reading(ch).unwrap_or(self.adc_value[ch as usize]);
+                            self.adc_sample = self.smk.reality.noisy(self.row_reading(ch).unwrap_or(self.adc_value[ch as usize]), self.cycles, ch as u64);
                             self.adc_done = true;
                             if self.adc_irq != (v & 0x20 != 0) {
                                 self.next_due = 0;
@@ -1229,12 +1278,15 @@ impl Periph {
             0x12120 => self.uart.rxeadr = v,
             0x12124 => self.uart.rxcnt = v & 0xffff,
             0x12110 => self.uart.otcnt = v,
-            // TX DMA count: sent at once (MIDI thru has no pin here)
-            0x12118 => {
-                self.uart.tpnd = true;
-                self.uart_update();
+            0x12108 => {
+                self.uart.tx_divider = v;
                 return false;
             }
+            0x1210c => {
+                self.jack_send(&[v as u8]);
+                return false;
+            }
+            0x12118 => return false,
             0x50000 if self.board == crate::Board::Smk37 => {
                 // PA1's rising edge latches the 595 chain (SPI2 shifts it)
                 if self.pa_out & 2 == 0 && v & 2 != 0 {

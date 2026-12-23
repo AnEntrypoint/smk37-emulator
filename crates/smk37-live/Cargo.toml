@@ -1,0 +1,17 @@
+[package]
+name = "smk37-live"
+description = "The emulated SMK-37 Elite: played from a page, linked to a real MC-420, driven by test cases"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "smk37"
+path = "src/main.rs"
+
+[dependencies]
+fm1-core = { path = "../fm1-core" }
+fm1-soc = { path = "../fm1-soc" }
+tungstenite = "0.24"
+serde_json = "1"
