@@ -362,12 +362,17 @@ impl<'a> Player<'a> {
         (0..clean.len().saturating_sub(2)).filter(|&i| (0x80..0xA0).contains(&clean[i])).map(|i| [clean[i], clean[i + 1], clean[i + 2]]).collect()
     }
     fn port(&mut self, line: &str, w: &[String]) {
+        if matches!((w[0].as_str(), w[1].as_str()), ("radio", "plays" | "releases" | "turns") | ("jack", "plays" | "ends")) { self.once_shown(|p| p.at_the_port(w).0); }
+        let (right, why) = self.at_the_port(w);
+        self.check(line, right, why);
+    }
+    fn at_the_port(&self, w: &[String]) -> (bool, String) {
         let one = |i: usize| w.get(i).map(|x| number(x) as u32).unwrap_or(0);
         let notes = self.jack_notes();
         let count = |b: u8| self.jack.iter().filter(|x| **x == b).count();
         let starts = |ch: u32, note: u32, on: bool| notes.iter().filter(|n| (n[0] & 15) as u32 + 1 == ch && n[1] as u32 == note && (n[0] >= 0x90 && n[2] > 0) == on).count();
         let sent = |ch: u32, kind: u8| -> Vec<&Vec<u8>> { self.heard.iter().filter(|m| m.len() == 3 && (m[0] & 15) as u32 + 1 == ch && m[0] & 0xF0 == kind).collect() };
-        let (right, why) = match (w[0].as_str(), w[1].as_str()) {
+        match (w[0].as_str(), w[1].as_str()) {
             ("jack", "silent") => (self.jack.is_empty(), format!("{:02X?}", &self.jack[..self.jack.len().min(12)])),
             ("jack", "starts") if w.get(2).map_or(false, |x| x == "with") => {
                 let kicks = self.recordings.get(&w[3]).and_then(|r| r.last()).map(|s| s.onsets_like(&self.known.drums[0])).unwrap_or_default();
@@ -393,8 +398,7 @@ impl<'a> Player<'a> {
             ("radio", "turns") => { let cc = sent(one(2), 0xB0); ((3..w.len()).all(|i| cc.iter().any(|m| m[1] as u32 == one(i))), format!("{cc:02X?}")) }
             ("radio", _) => (!sent(one(2), 0xB0).is_empty() || !sent(one(2), 0xE0).is_empty(), "nothing".into()),
             _ => (false, "the runner does not know this line".into()),
-        };
-        self.check(line, right, why);
+        }
     }
     fn usb_gets(&mut self, w: &[String]) {
         match w[2].as_str() {

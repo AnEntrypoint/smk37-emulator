@@ -13,8 +13,8 @@ export LAB_TOKEN
 status=0
 "$here/meeting/smk37" "$here/meeting/package.fwsc" link $modules --mc420 127.0.0.1:9402 --seconds "$SECONDS_TOGETHER" || status=$?
 [ ! -f "$here/meeting/symbols.txt" ] || for wanted in "${CASES:-$tools/../crates/smk37-live/cases/link.case}"; do
-for loss in 0 0.05; do
-  "$here/meeting/smk37" "$here/meeting/package.fwsc" run "$wanted" --mc420 127.0.0.1:9402 --between "$restart" --restart "$restart" --loss "$loss" --out "$here/meeting/cases-$loss" || status=$?
+for poor in 0:0 0.05:0 0.05:0.05; do
+  "$here/meeting/smk37" "$here/meeting/package.fwsc" run "$wanted" --mc420 127.0.0.1:9402 --between "$restart" --restart "$restart" --loss "${poor%:*}" --stalls "${poor#*:}" --out "$here/meeting/cases-$poor" || status=$?
 done
 done
 exit $status
