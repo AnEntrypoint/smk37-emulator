@@ -14,7 +14,9 @@ const LOOP_EMPTY: u8 = 0;
 const LOOP_FINISHING: u8 = 2;
 const LOOP_PLAYS: u8 = 3;
 
-pub struct RealPartner { tie: Tie, pace: Option<Pace>, unpacker: Unpacker, on: bool, checked_empty: bool, top: u64, trouble: Option<String>, poor: Poor, restart: Option<String>, told: Option<Told>, host: String, occupied: bool, behind_when_told: [f64; LOOPS] }
+pub struct RealPartner { tie: Tie, pace: Option<Pace>, unpacker: Unpacker, on: bool, checked_empty: bool, top: u64, trouble: Option<String>, poor: Poor, restart: Option<String>, told: Option<Told>, host: String, occupied: bool, behind_when_told: [f64; LOOPS], behind_when_linked: f64 }
+
+const WORTH_SAYING_MS: f64 = 100.0;
 
 #[derive(Clone, Copy, Default)]
 pub struct Poor { pub loss: f64, pub stalls: f64 }
@@ -23,7 +25,7 @@ fn state_named(word: &str) -> u8 { match word { "records" => 1, "plays" => LOOP_
 fn state_in_words(state: u8) -> &'static str { ["is empty", "records", "is finishing", "plays", "is muted"].get(state as usize).copied().unwrap_or("is in an unknown state") }
 
 impl RealPartner {
-    pub fn new(way: Way, poor: Poor, restart: Option<String>, told: Option<Told>) -> RealPartner { let host = way.address.rsplit_once(':').map_or("127.0.0.1", |a| a.0).to_string(); RealPartner { tie: Tie::new(way), pace: None, unpacker: Unpacker::default(), on: false, checked_empty: false, top: 0, trouble: None, poor, restart, told, host, occupied: false, behind_when_told: [0.0; LOOPS] } }
+    pub fn new(way: Way, poor: Poor, restart: Option<String>, told: Option<Told>) -> RealPartner { let host = way.address.rsplit_once(':').map_or("127.0.0.1", |a| a.0).to_string(); RealPartner { tie: Tie::new(way), pace: None, unpacker: Unpacker::default(), on: false, checked_empty: false, top: 0, trouble: None, poor, restart, told, host, occupied: false, behind_when_told: [0.0; LOOPS], behind_when_linked: 0.0 } }
 
     fn wait_for(&mut self, k: &mut Keyboard, ms: u64, mut done: impl FnMut(&Tie) -> bool) -> bool {
         for _ in 0..ms {
@@ -43,6 +45,7 @@ impl RealPartner {
         if !self.wait_for(k, LINK_WITHIN_MS, |t| t.linked() && t.loops.is_some()) { return Err(Refusal::Wrong(format!("no link within {} s: {}", LINK_WITHIN_MS / 1000, self.tie.trouble))); }
         self.not_occupied()?;
         self.trouble = None;
+        self.behind_when_linked = self.behind();
         Ok(500)
     }
 
@@ -68,7 +71,9 @@ impl RealPartner {
             if found.is_empty() { return Ok(0); }
             self.wait_for(k, 250, |_| false);
         }
-        Err(format!("{} (after {} ms)", found.join("; "), k.microseconds() / 1000 - began).into())
+        let lost = self.behind() - self.behind_when_linked;
+        let slow = if lost > WORTH_SAYING_MS { format!("; this computer fell {lost:.0} ms behind since the link began, which a real keyboard never does") } else { String::new() };
+        Err(format!("{} (after {} ms{slow})", found.join("; "), k.microseconds() / 1000 - began).into())
     }
 
     fn restarted(&mut self, k: &mut Keyboard) -> Result<u64, Refusal> {
@@ -90,7 +95,7 @@ impl Partner for RealPartner {
     fn by_radio(&self) -> bool { true }
     fn in_real_time(&self) -> bool { true }
     fn join(&mut self) { self.on = true; }
-    fn keyboard_restarts(&mut self) { self.pace = None; self.behind_when_told = [0.0; LOOPS]; self.unpacker = Unpacker::default(); }
+    fn keyboard_restarts(&mut self) { self.pace = None; self.behind_when_told = [0.0; LOOPS]; self.behind_when_linked = 0.0; self.unpacker = Unpacker::default(); }
     fn top(&self) -> u64 { self.top }
     fn hear(&mut self, _: &mut Keyboard, _: &[u8]) {}
 

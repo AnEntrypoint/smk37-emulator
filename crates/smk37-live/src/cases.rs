@@ -54,6 +54,7 @@ struct Player<'a> {
     pressed: HashMap<String, f32>,
     presses: usize,
     watched: HashMap<String, f32>,
+    noted: Vec<(String, i32)>,
     late: u64,
     dials: Vec<(u64, [i32; 12])>,
     lights: Vec<Light>,
@@ -114,7 +115,7 @@ fn dial_index(name: &str) -> usize { name[1..].parse::<usize>().unwrap() - 1 + i
 impl<'a> Player<'a> {
     fn new(known: &'a Known, package: &'a [u8], flash: &[u8], strict: bool, partners: &'a (dyn Fn() -> Box<dyn Partner> + Sync)) -> Result<Player<'a>, String> {
         Ok(Player { k: Keyboard::on(package, Some(flash), Setup { strict, radio: partners().by_radio(), examine: known.examine, battery: known.battery, bootloader: known.bootloader, ..Default::default() })?, known, package, strict, jack: vec![], starts: vec![], began: HashMap::new(), partner: partners(), heard: vec![],
-            looks: vec![], recordings: HashMap::new(), pressed: HashMap::new(), presses: 0, watched: HashMap::new(), late: 0, dials: vec![], lights: vec![], acted: 0, moved: 0, problems: vec![] })
+            looks: vec![], recordings: HashMap::new(), pressed: HashMap::new(), presses: 0, watched: HashMap::new(), noted: vec![], late: 0, dials: vec![], lights: vec![], acted: 0, moved: 0, problems: vec![] })
     }
     fn now(&self) -> u64 { self.k.microseconds() / 1000 }
     fn wrong(&mut self, line: &str, why: String) { let at = self.now(); self.problems.push(Problem { at, text: format!("{line}: {why}") }); }
@@ -583,6 +584,14 @@ impl<'a> Player<'a> {
                 "light" => { let now = self.now(); self.lights.push(Light { line, at: now, until: None, acted: self.acted }); waiting += 1; }
                 "screen" => { let right = self.once_shown(|p| p.screen().contains(w[2].trim_matches('"')) == (w[1] == "has")); let screen = self.screen(); self.check(&line, right, format!("it says {screen:?}")); }
                 "knob" => self.knob(&line, &w),
+                "knobs" if w[1] == "noted" => self.noted = (0..12).map(|i| (self.dial_text(i), self.dial_value(i))).collect(),
+                "knobs" => {
+                    let (from, to) = w[1].split_once('-').unwrap_or((&w[1], &w[1]));
+                    let changed = |p: &mut Self| (dial_index(from)..=dial_index(to)).filter_map(|i| { let (was, is) = (p.noted.get(i).cloned().unwrap_or_default(), (p.dial_text(i), p.dial_value(i))); (was != is).then(|| format!("{} {:?} {} was {:?} {}", p.dial_name(i), is.0, is.1 as f32 / 10.0, was.0, was.1 as f32 / 10.0)) }).collect::<Vec<_>>();
+                    let right = self.once_shown(|p| changed(p).is_empty());
+                    let why = changed(self).join("; ");
+                    self.check(&line, right, why);
+                }
                 "writes" => {
                     let done = &self.k.writes[writes.min(self.k.writes.len())..];
                     let sectors: Vec<usize> = done.iter().filter_map(|d| d.sector).collect();

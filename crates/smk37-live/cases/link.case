@@ -105,3 +105,24 @@ mc loop 1 closes in 20000
 mc agrees
 wait 10000
 mc agrees
+
+case an-input-held-changes-no-other-knob
+covers k1@globe-+-low-g#,-a#:m
+in M
+wait 3200
+tap BT
+wait 600
+down GLOBE
+wait 1000
+knobs noted
+down L9
+wait 300
+knob K1 named "INPUT 1"
+turn K1 10 over 500
+wait 1000
+knobs K2-K8 as noted
+up L9
+wait 1000
+knobs K2-K8 as noted
+up GLOBE
+mc agrees
