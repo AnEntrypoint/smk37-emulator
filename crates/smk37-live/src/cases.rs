@@ -111,8 +111,8 @@ impl<'a> Player<'a> {
     fn screen(&mut self) -> String {
         let at = self.known.shown;
         let modes = at + LINES * LINE + 12 * DIAL + 12 * 12;
-        let lines: Vec<String> = (0..LINES).map(|i| self.text(at + i * LINE, LINE)).chain((0..4).map(|i| self.text(modes + i * 12, 12))).collect();
-        lines.join("\n")
+        let places: Vec<(u32, u32)> = (0..LINES).map(|i| (at + i * LINE, LINE)).chain((0..4).map(|i| (modes + i * 12, 12))).collect();
+        places.into_iter().map(|(at, most)| self.text(at, most)).collect::<Vec<_>>().join("\n")
     }
     fn dial_at(&self, i: usize) -> u32 { self.known.shown + LINES * LINE + i as u32 * DIAL }
     fn dial_name(&mut self, i: usize) -> String { let at = self.dial_at(i); self.text(at, 12) }
