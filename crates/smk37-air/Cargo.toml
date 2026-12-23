@@ -1,0 +1,11 @@
+[package]
+name = "smk37-air"
+description = "Lets this computer's Bluetooth appear as the emulated SMK-37: a lab door on one side, a Bluetooth MIDI service on the other"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+libc = "0.2"
+zbus = "5"

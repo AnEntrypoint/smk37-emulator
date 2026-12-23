@@ -12,7 +12,7 @@ permissions: {contents: read, actions: read}
 jobs:
   aloop:
     name: emulated keyboard on the MC-420's own program
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     env: {GH_TOKEN: '${{ github.token }}'}
     steps:
@@ -20,10 +20,9 @@ jobs:
         with: {repository: AnEntrypoint/mc-420, path: mc-420, fetch-depth: 0, filter: 'blob:none'}
       - uses: AnEntrypoint/smk37-emulator@main
       - run: |
-          rustup target add aarch64-unknown-linux-musl
-          cargo build --release --locked -p smk37-live --target aarch64-unknown-linux-musl --manifest-path ../smk37-emulator/Cargo.toml --target-dir "$RUNNER_TEMP/target"
+          cargo build --release --locked -p smk37-live --manifest-path ../smk37-emulator/Cargo.toml --target-dir "$RUNNER_TEMP/target"
           mkdir -p meeting
-          cp "$RUNNER_TEMP/target/aarch64-unknown-linux-musl/release/smk37" meeting/
+          cp "$RUNNER_TEMP/target/release/smk37" meeting/
       - if: inputs.artifact != ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with: {name: '${{ inputs.artifact }}', path: meeting}
@@ -34,10 +33,10 @@ jobs:
           curl -fsSL --retry 3 -o meeting/modules.bin "$from/melodee-smk37-elite-2.0.0-beta.1-mods.bin"
       - name: The newest aloop that has the lab door
         run: |
-          gh api "repos/AnEntrypoint/mc-420/actions/artifacts?name=aloop-aarch64-musl&per_page=20" --jq '.artifacts[]|select(.expired|not)|"\(.workflow_run.id) \(.workflow_run.head_sha)"' > meeting/builds
+          gh api "repos/AnEntrypoint/mc-420/actions/artifacts?name=aloop-x86_64-ubuntu&per_page=20" --jq '.artifacts[]|select(.expired|not)|"\(.workflow_run.id) \(.workflow_run.head_sha)"' > meeting/builds
           while read -r run sha; do
             git -C mc-420 merge-base --is-ancestor f3ad75fb "$sha" 2>/dev/null || continue
-            gh run download "$run" -R AnEntrypoint/mc-420 -n aloop-aarch64-musl -D meeting
+            gh run download "$run" -R AnEntrypoint/mc-420 -n aloop-x86_64-ubuntu -D meeting
             chmod 755 meeting/aloop
             echo "aloop $sha of run $run"
             exit 0
@@ -47,7 +46,7 @@ jobs:
       - name: They meet
         env: {SECONDS_TOGETHER: "${{ inputs.seconds || '60' }}"}
         run: |
-          content=$(cd mc-420/tools/ci-image/alpine && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
-          docker run --rm -v "$PWD:$PWD" -w "$PWD" -e SECONDS_TOGETHER --tmpfs /dev/shm:rw,exec,size=1g "ghcr.io/anentrypoint/mc-420-ci-alpine:$content-arm64" sh "$(dirname "$PWD")/smk37-emulator/tools/meet.sh" "$PWD"
+          content=$(cd mc-420/tools/ci-image/ubuntu && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
+          docker run --rm -v "$(dirname "$PWD"):$(dirname "$PWD")" -w "$PWD" -e SECONDS_TOGETHER --tmpfs /dev/shm:rw,exec,size=1g "ghcr.io/anentrypoint/mc-420-ci-ubuntu:$content-amd64" sh "$(dirname "$PWD")/smk37-emulator/tools/meet.sh" "$PWD"
       - if: always()
-        run: grep -h "keyboard\|\[ble" meeting/rig/aloop.log | tail -n 40; tail -n 15 meeting/rig/aloop.log
+        run: grep -n -i -A8 "ble\|keyboard\|controller" meeting/status.json | head -n 60; grep -h "keyboard\|\[ble" meeting/rig/aloop.log | tail -n 40; tail -n 15 meeting/rig/aloop.log

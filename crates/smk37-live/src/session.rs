@@ -1,6 +1,7 @@
 use crate::bridge::{Mc420, News};
 use crate::keyboard::Keyboard;
 use fm1_soc::central::Stage;
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 const SLICE_US: u64 = 1000;
@@ -23,6 +24,7 @@ pub struct Session {
     way: Option<Way>,
     link: Option<Mc420>,
     call_at: Instant,
+    calling: Option<Receiver<Result<Mc420, String>>>,
     real_zero: Instant,
     emulated_zero: u64,
     window: (Instant, u64, Duration),
@@ -32,7 +34,7 @@ impl Session {
     pub fn new(k: Keyboard, way: Option<Way>) -> Session {
         let now = Instant::now();
         let at = k.microseconds();
-        Session { k, pace: Pace::default(), trouble: String::new(), up: Default::default(), down: Default::default(), links: 0, way, link: None, call_at: now, real_zero: now, emulated_zero: at, window: (now, at, Duration::ZERO) }
+        Session { k, pace: Pace::default(), trouble: String::new(), up: Default::default(), down: Default::default(), links: 0, way, link: None, call_at: now, calling: None, real_zero: now, emulated_zero: at, window: (now, at, Duration::ZERO) }
     }
 
     pub fn linked(&self) -> bool { self.link.is_some() }
@@ -70,9 +72,7 @@ impl Session {
         let Some(way) = &self.way else { return };
         if !self.k.m.soc.radio.on { return; }
         if self.link.is_none() {
-            if central.stage == Stage::Ready { central.vanish(); }
-            if Instant::now() < self.call_at { return; }
-            self.call_at = Instant::now() + CALL_AGAIN;
+            if self.calling.is_none() && Instant::now() < self.call_at { return; }
             if central.name.is_empty() && central.keyboard_address.is_none() {
                 self.trouble = "the keyboard does not advertise yet".into();
                 central.connect(way.interval, way.mtu);
@@ -85,10 +85,21 @@ impl Session {
             return;
         }
         if self.link.is_none() {
-            match Mc420::call(&way.address, &way.token, way.interval, way.mtu, &central.name) {
-                Ok(link) => { self.link = Some(link); self.links += 1; self.trouble.clear(); }
-                Err(why) => { self.trouble = why; return; }
+            let Some(answer) = &self.calling else {
+                let (give, take) = channel();
+                let (way, name) = (way.clone(), central.name.clone());
+                std::thread::spawn(move || give.send(Mc420::call(&way.address, &way.token, way.interval, way.mtu, &name)));
+                self.calling = Some(take);
+                return;
+            };
+            match answer.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                Ok(Ok(link)) => { self.link = Some(link); self.links += 1; self.trouble.clear(); }
+                Ok(Err(why)) => { self.trouble = why; self.call_at = Instant::now() + CALL_AGAIN; }
+                Err(TryRecvError::Disconnected) => self.call_at = Instant::now() + CALL_AGAIN,
             }
+            self.calling = None;
+            if self.link.is_none() { return; }
         }
         let link = self.link.as_mut().unwrap();
         for h in &heard { self.up.count(&h.bytes); }

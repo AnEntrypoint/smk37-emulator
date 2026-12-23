@@ -15,7 +15,7 @@
   .knobs { grid-template-columns: repeat(4, 1fr); justify-items: center; }
   .knob { width: 46px; height: 46px; border-radius: 50%; background: #2b2e33; border: 1px solid var(--edge); position: relative; cursor: ns-resize; }
   .knob::after { content: ""; position: absolute; left: 50%; top: 4px; width: 3px; height: 14px; margin-left: -1.5px; background: var(--ink); border-radius: 2px; transform-origin: 50% 19px; transform: rotate(var(--turn, 0deg)); }
-  .faders { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, 1fr); justify-items: center; margin-top: 6px; }
+  .faders { grid-column: 1 / -1; width: 100%; display: grid; grid-template-columns: repeat(4, 1fr); justify-items: center; margin-top: 6px; }
   .faders input, .wheels input { writing-mode: vertical-lr; direction: rtl; height: 96px; accent-color: var(--ink); }
   .pads { grid-template-columns: repeat(8, 1fr); gap: 7px; }
   .pad { aspect-ratio: 1; border-radius: 6px; border: 1px solid #000; background: #2b2e33; }
