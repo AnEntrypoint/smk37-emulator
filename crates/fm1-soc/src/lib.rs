@@ -1612,7 +1612,10 @@ impl Soc {
                 self.flash_transfer();
                 self.sync_xip();
             }
-            Region::Iomap | Region::Ana => self.sfr_set(addr, value),
+            Region::Iomap | Region::Ana => {
+                if addr == 0x51020 { self.periph.iomap_con1 = value; }
+                self.sfr_set(addr, value)
+            }
             Region::P33 => {
                 self.p33.write(addr, value);
                 self.p33_event();

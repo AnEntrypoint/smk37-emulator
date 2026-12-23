@@ -123,6 +123,10 @@ impl Panel {
         self.sr = (self.sr >> 8) | (b as u32) << 24;
     }
 
+    pub fn shift_bit(&mut self, high: bool) {
+        self.sr = (self.sr.swap_bytes() << 1 | high as u32).swap_bytes();
+    }
+
     /// PA1's rising edge: the chain's outputs follow; the LEDs of the group whose common is on
     /// light where their bit is low.
     pub fn latch(&mut self) {
@@ -368,6 +372,16 @@ mod tests {
         // code column 9 = the word selecting column 8 (bit 16)
         word(&mut p, !0x0001_0000u32);
         assert_eq!(p.rows(0, |i| (i == 0, false)), 1 << 7, "K1's A contact is 0x97");
+    }
+
+    #[test]
+    fn a_word_shifted_by_hand_is_the_word_shifted_by_spi() {
+        let w = 0xBF12_34A5u32;
+        let (mut by_hand, mut by_spi) = (Panel::default(), Panel::default());
+        word(&mut by_spi, w);
+        for b in w.to_le_bytes() { for bit in (0..8).rev() { by_hand.shift_bit(b >> bit & 1 == 1); } }
+        by_hand.latch();
+        assert_eq!([by_hand.latched, by_spi.latched], [w, w]);
     }
 
     #[test]

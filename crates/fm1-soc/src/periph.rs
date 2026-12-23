@@ -79,6 +79,7 @@ pub(crate) const IRQ_USB_CTRL: u8 = 9;
 pub const IRQ_SPI1: u8 = 16;
 pub const IRQ_SARADC: u8 = 24;
 pub const IRQ_SPI2: u8 = 37;
+const SPI2_AT_PA3: u32 = 0x30000;
 pub const IRQ_UART1: u8 = 20;
 /// The UART's clock (CLK_CON1 selects PLL48M; OTCNT counts it).
 const UART_HZ: u64 = 48_000_000;
@@ -287,6 +288,7 @@ pub struct Periph {
     sr_shift: u16,
     sr_latched: u16,
     pa_out: u32,
+    pub(crate) iomap_con1: u32,
     ph_out: u32,
     /// Front-panel LEDs: cycles each key/button LED has been lit, and the
     /// cycle of the last change of the LED lines or the column latch.
@@ -454,6 +456,7 @@ impl Default for Periph {
             sr_shift: 0xffff,
             sr_latched: 0xffff,
             pa_out: 0,
+            iomap_con1: 0,
             ph_out: 0,
             led_acc: [0; 41],
             led_key: (0, 0),
@@ -1335,7 +1338,9 @@ impl Periph {
             }
             0x12118 => return false,
             0x50000 if self.board == crate::Board::Smk37 => {
-                // PA1's rising edge latches the 595 chain (SPI2 shifts it)
+                if self.pa_out & 8 == 0 && v & 8 != 0 && self.iomap_con1 & SPI2_AT_PA3 == 0 {
+                    self.smk.shift_bit(v & 16 != 0);
+                }
                 if self.pa_out & 2 == 0 && v & 2 != 0 {
                     self.smk.latch();
                 }
