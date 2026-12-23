@@ -177,6 +177,42 @@ impl Sound {
         };
         shape(self).iter().zip(shape(other)).map(|(a, b)| (a - b).abs()).sum::<f32>() / 24.0
     }
+    pub fn above(&self, hz: f32) -> f32 {
+        let taken = |s: &[f32]| spectrum(s, 8192)[(hz * 8192.0 / RATE).ceil() as usize..].iter().sum::<f32>() * 16.0 / 3.0 / 8192.0 / s.len() as f32;
+        let parts: Vec<f32> = if self.0.len() < 8192 { vec![taken(&self.0)] } else { (0..=(self.0.len() - 8192) / 4096).map(|i| taken(&self.0[i * 4096..i * 4096 + 8192])).collect() };
+        db(parts.iter().sum::<f32>() / parts.len() as f32)
+    }
+    fn levels(&self, step_ms: f32) -> Vec<f32> {
+        let step = (step_ms * RATE / 1000.0) as usize;
+        self.0.chunks_exact(step).map(|c| Sound(c.to_vec(), vec![]).loudness().max(-90.0)).collect()
+    }
+    pub fn swells(&self, apart_ms: f32) -> Vec<f32> {
+        let step = (5.0 * RATE / 1000.0) as usize;
+        let joined = Sound([&vec![0.0; (4 * step).saturating_sub(self.1.len())], &self.1[self.1.len().saturating_sub(4 * step)..], &self.0[..]].concat(), vec![]);
+        let levels = joined.levels(5.0);
+        let mut found: Vec<f32> = vec![];
+        for i in 4..levels.len() {
+            let at = (i - 4) as f32 * 5.0;
+            if levels[i] > -80.0 && levels[i] - levels[i - 4] >= 10.0 && found.last().map_or(true, |last| at - last > 0.4 * apart_ms) { found.push(at); }
+        }
+        found
+    }
+    pub fn dips(&self, every_ms: f32) -> (Vec<f32>, Vec<f32>) {
+        let levels = self.levels(20.0);
+        let round = (every_ms / 20.0).round() as usize;
+        let lowest = |from: usize, to: usize| {
+            let least = levels[from..to].iter().cloned().fold(0.0, f32::min);
+            let there: Vec<usize> = (from..to).filter(|&i| levels[i] < least + 1.0).collect();
+            (there.iter().sum::<usize>() as f32 / there.len() as f32 * 20.0 + 10.0, levels[from..to].iter().cloned().fold(-90.0, f32::max) - least)
+        };
+        if round < 3 || levels.len() < 2 * round { return (vec![], vec![]); }
+        let deepest = (lowest(0, round).0 / 20.0) as usize;
+        let start = (deepest + round - round / 2) % round;
+        (0..(levels.len() - start) / round).map(|i| lowest(start + i * round, start + (i + 1) * round)).unzip()
+    }
+    pub fn dips_after(&self, kicks: &[f32]) -> Vec<f32> {
+        kicks.windows(2).filter(|k| k[1] - k[0] > 340.0).map(|k| self.part(k[1] - 60.0, k[1]).loudness() - self.part(k[0] + 200.0, k[0] + 280.0).loudness()).collect()
+    }
     pub fn movement(&self) -> f32 {
         let steps: Vec<f32> = self.0.chunks(2205).map(|c| Sound(c.to_vec(), vec![]).loudness().max(-80.0)).collect();
         let mean = steps.iter().sum::<f32>() / steps.len().max(1) as f32;
@@ -203,6 +239,53 @@ pub fn cents(a: f32, b: f32) -> f32 { 1200.0 * (a / b).log2() }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tone(hz: f32, ms: f32, level: impl Fn(f32) -> f32) -> Sound {
+        let mut s = blank(ms);
+        for (i, v) in s.0.iter_mut().enumerate() { let t = i as f32 / RATE; *v = 10f32.powf(level(t * 1000.0) / 20.0) * (std::f32::consts::TAU * hz * t).sin(); }
+        s
+    }
+
+    #[test]
+    fn what_lies_above_a_frequency_is_measured_alone() {
+        let with = |high: f32| { let mut s = tone(65.4, 700.0, |_| -10.0); add(&mut s, 0.0, &tone(1000.0, 700.0, |_| high)); s };
+        assert!((with(-40.0).above(300.0) + 43.0).abs() < 0.2, "{}", with(-40.0).above(300.0));
+        let apart = with(-34.0).above(300.0) - with(-40.0).above(300.0);
+        assert!(apart > 5.9 && apart < 6.1, "{apart}");
+        assert!((with(-34.0).loudness() - with(-40.0).loudness()).abs() < 0.1);
+        assert!(tone(65.4, 700.0, |_| -10.0).above(300.0) < -80.0);
+        assert!((tone(1000.0, 100.0, |_| -20.0).above(300.0) + 23.0).abs() < 0.3);
+    }
+
+    #[test]
+    fn a_pumped_sound_dips_in_every_period_and_a_steady_one_does_not() {
+        let pumped = |deep: f32, round: f32| tone(262.0, 2100.0, move |ms| -20.0 - deep * (1.0 - (ms + 130.0).rem_euclid(round) / round));
+        let judged = |s: &Sound, by: f32| { let (at, deep) = s.dips(500.0); at.len() >= 2 && deep.iter().all(|d| *d >= by) && at.windows(2).all(|p| (p[1] - p[0] - 500.0).abs() <= 40.0) };
+        assert!(judged(&pumped(22.5, 500.0), 20.0), "{:?}", pumped(22.5, 500.0).dips(500.0));
+        assert!(!judged(&pumped(18.5, 500.0), 20.0));
+        assert!(judged(&pumped(21.5, 530.0), 18.0));
+        assert!(!judged(&pumped(21.5, 560.0), 18.0));
+        assert!(!judged(&tone(262.0, 2100.0, |_| -20.0), 3.0));
+        assert!(!judged(&tone(262.0, 2100.0, |ms| if ms > 600.0 && ms < 700.0 { -60.0 } else { -20.0 }), 3.0), "one dip is not a pump");
+    }
+
+    #[test]
+    fn a_dip_after_each_kick_is_measured_past_its_tail() {
+        let ducked = |by: f32| tone(65.4, 2000.0, move |ms| -20.0 - if ms % 500.0 < 300.0 { by } else { 0.0 });
+        let kicks = [0.0, 500.0, 1000.0, 1500.0];
+        assert_eq!(ducked(6.0).dips_after(&kicks).len(), 3);
+        assert!(ducked(6.0).dips_after(&kicks).iter().all(|d| *d > 5.5 && *d < 6.5), "{:?}", ducked(6.0).dips_after(&kicks));
+        assert!(ducked(0.0).dips_after(&kicks).iter().all(|d| d.abs() < 0.5));
+    }
+
+    #[test]
+    fn soft_echoes_repeat_in_time() {
+        let echoes = |gap: f32| tone(262.0, 2000.0, move |ms| { let n = (ms / gap).floor(); let into = ms - n * gap; -35.0 - 6.0 * n - if into < 12.0 { 20.0 - into * 1.6 } else if into < 70.0 { 0.0 } else { 40.0 } });
+        let found = echoes(375.0).swells(375.0);
+        assert!(found.len() >= 4 && found.windows(2).all(|p| (p[1] - p[0] - 375.0).abs() <= 12.0), "{found:?}");
+        assert!(echoes(400.0).swells(375.0).windows(2).all(|p| (p[1] - p[0] - 375.0).abs() > 12.0));
+        assert!(tone(262.0, 2000.0, |_| -30.0).swells(375.0).len() <= 1);
+    }
 
     fn blank(ms: f32) -> Sound { Sound(vec![0.0; (ms * RATE / 1000.0) as usize], vec![]) }
     fn add(to: &mut Sound, at_ms: f32, what: &Sound) {

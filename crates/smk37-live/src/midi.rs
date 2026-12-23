@@ -47,7 +47,7 @@ pub fn kind(message: &[u8]) -> String {
     if message.starts_with(&LINK) && message.len() > 6 {
         let name = match message[5] {
             0x01 => "ANNOUNCE", 0x0F => "BYE", 0x10 => "TIME", 0x11 => "LOOP", 0x12 => "NAME", 0x13 => "VALUES", 0x14 => "HOLD", 0x15 => "UNDO",
-            0x16 => "LIMITING", 0x17 => "BEAT", 0x18 => "PLACES IN USE", 0x19 => "SYNTH", 0x1A => "SYNTH TEXT", 0x1B => "NOT THERE", 0x1C => "STATES",
+            0x16 => "LIMITING", 0x17 => "BEAT", 0x18 => "PLACES IN USE", 0x19 => "SYNTH", 0x1A => "SYNTH TEXT", 0x1B => "NOT THERE", 0x1C => "STATES", 0x21 => "MODES",
             0x1D => "OUTLINE", 0x1E => "HOLDS", 0x1F => "PENDING", 0x41 => "HELLO", 0x42 => "MODE", 0x43 => "TEMPO", 0x45 => "REFRESH", 0x46 => "PLACES",
             other => return format!("UNKNOWN {other:02X}"),
         };

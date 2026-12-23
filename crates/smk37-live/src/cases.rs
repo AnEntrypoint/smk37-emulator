@@ -239,7 +239,7 @@ impl<'a> Player<'a> {
         s.onsets().into_iter().filter(|o| kicks.iter().all(|k| (k - o).abs() > 12.0)).collect()
     }
     fn has(&self, s: &Sound, what: &str, key: &str) -> bool {
-        if what == "key" { s.has_tone(self.key_tone(key)) } else { !self.hits(s, what, key).is_empty() }
+        if what == "note" { s.has_tone(note_tone(key)) } else if what == "key" { s.has_tone(self.key_tone(key)) } else { !self.hits(s, what, key).is_empty() }
     }
     fn round(&self, found: &[f32], places: &[f32], length: f32) -> bool {
         found.iter().any(|zero| places.iter().all(|p| found.iter().any(|f| { let off = (f - zero - p).rem_euclid(length); off < 12.0 || off > length - 12.0 })))
@@ -269,7 +269,8 @@ impl<'a> Player<'a> {
             ("moves", "more") => { let b = other(4); (s.movement() > b.movement() + 1.0, format!("{:.1} against {:.1} dB", s.movement(), b.movement())) }
             ("moves", _) => (s.colour_moves() > 0.15 || s.movement() > 1.5, format!("colour {:.2} octaves, level {:.1} dB", s.colour_moves(), s.movement())),
             ("louder" | "quieter", _) => {
-                let (x, y) = (s.loudness(), other(3).loudness());
+                let level = |s: &Sound| after("above").map_or_else(|| s.loudness(), |hz| s.above(hz));
+                let (x, y) = (level(&s), level(&other(3)));
                 let by = after("by").unwrap_or(1.0);
                 (if w[1] == "louder" { x - y >= by } else { y - x >= by }, format!("{x:.1} against {y:.1} dB"))
             }
@@ -321,7 +322,19 @@ impl<'a> Player<'a> {
             ("repeats", _) => {
                 let found = a.onsets();
                 let gap = number(&w[3]);
-                (found.len() >= 3 && found.windows(2).take(3).all(|p| (p[1] - p[0] - gap).abs() < 10.0), format!("heard at {found:.0?}"))
+                let swells = a.swells(gap);
+                let steady = |found: &[f32], off: f32| found.len() >= 3 && found.windows(2).take(3).all(|p| (p[1] - p[0] - gap).abs() < off);
+                (steady(&found, 10.0) || steady(&swells, 12.5), format!("heard at {found:.0?}, level rises at {swells:.0?}"))
+            }
+            ("dips", _) if w.get(4).map(String::as_str) == Some("after") => {
+                let kicks = self.hits(&a, &w[5], &w[6]);
+                let deep = a.dips_after(&kicks);
+                (!a.silent() && !deep.is_empty() && deep.iter().all(|d| *d >= number(&w[3])), format!("dips of {deep:.1?} dB, struck at {kicks:.0?}"))
+            }
+            ("dips", _) => {
+                let gap = number(&w[5]);
+                let (at, deep) = s.dips(gap);
+                (!s.silent() && at.len() >= 2 && deep.iter().all(|d| *d >= number(&w[3])) && at.windows(2).all(|p| (p[1] - p[0] - gap).abs() <= 40.0), format!("dips of {deep:.0?} dB at {at:.0?}"))
             }
             ("onsets", "at") => {
                 let found = a.onsets();
@@ -681,6 +694,12 @@ fn renews_what_it_shows(blank: &Known, order: &Order, flash: &[u8]) -> Result<()
         if p.dial_text(knob) != before { return Ok(()); }
     }
     Err(format!("{} does not renew \"shown\": no knob changes its text there, so nothing the cases read from the screen would be true", order.build.name))
+}
+
+fn note_tone(name: &str) -> f32 {
+    let split = name.find(|c: char| c.is_ascii_digit()).unwrap_or_else(|| panic!("{name} is no note: write C3 or D#3"));
+    let step = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"].iter().position(|n| *n == &name[..split]).unwrap_or_else(|| panic!("{name} is no note: write C3 or D#3"));
+    440.0 * 2f32.powf((step as f32 - 9.0) / 12.0 + number(&name[split..]) - 4.0)
 }
 
 fn learnt(blank: Known, order: &Order, flash: &[u8]) -> Result<Known, String> {

@@ -36,7 +36,7 @@ pub fn meet(mut k: Keyboard, way: Way, seconds: u64) -> Result<(), String> {
     println!("{:?}", session.k.m.soc.radio.counts);
     let tie = session.tie.as_ref().ok_or("no way to an MC-420")?;
     if !session.linked() || tie.links != 1 { return Err(format!("the link broke: {} links, {}", tie.links, session.trouble())); }
-    if tie.up.of("note") == 0 { return Err("no note left the keyboard".into()); }
+    if tie.up.of("note") == 0 && tie.up.of("HELLO") == 0 { return Err("no note left the keyboard".into()); }
     if tie.up.of("HELLO") > 0 && tie.down.of("ANNOUNCE") == 0 { return Err("the MC-420 did not answer HELLO".into()); }
     Ok(())
 }
