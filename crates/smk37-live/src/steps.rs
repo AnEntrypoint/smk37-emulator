@@ -38,7 +38,7 @@ fn bytes(hex: &str) -> Result<Vec<u8>, String> {
 
 fn loudest(samples: &[i16]) -> u32 { samples.iter().map(|s| s.unsigned_abs() as u32).max().unwrap_or(0) }
 
-struct Take { name: String, from: usize, starved: u64, began_us: u64 }
+struct Take { name: String, from: usize, starved: u64, began_us: u64, usb_empty: u64, usb_underruns: u64 }
 
 pub struct Player { folder: PathBuf, take: Option<Take>, heard_from: usize, pub events: Vec<Value>, pub files: Vec<PathBuf>, pub starved: u64 }
 
@@ -68,7 +68,7 @@ impl Player {
             "screen" => { let content = picture::screen(k); self.keep(&format!("{}.png", word(1)), content)?; }
             "listen" => self.heard_from = k.m.soc.periph.audio.len(),
             "heard" => self.events.push(json!({"at_us": k.microseconds(), "heard": word(1), "loudest": loudest(&k.m.soc.periph.audio[self.heard_from..])})),
-            "record" => self.take = Some(Take { name: word(1).into(), from: k.m.soc.periph.audio.len() & !1, starved: k.starved(), began_us: k.microseconds() }),
+            "record" => self.take = Some(Take { name: word(1).into(), from: k.m.soc.periph.audio.len() & !1, starved: k.starved(), began_us: k.microseconds(), usb_empty: k.m.soc.usb.audio_empty, usb_underruns: k.m.soc.usb.audio_underruns }),
             "stop" => self.end_take(k)?,
             "mark" => { let content = picture::panel(k); self.keep(&format!("mark-{}.png", step.at_us), content)?; }
             "end" => {}
@@ -89,7 +89,7 @@ impl Player {
         let sound = &k.m.soc.periph.audio[take.from..];
         let starved = k.starved() - take.starved;
         self.starved += starved;
-        self.events.push(json!({"take": take.name, "from_us": take.began_us, "to_us": k.microseconds(), "loudest": loudest(sound), "tail": loudest(&sound[sound.len().saturating_sub(WAV_RATE as usize / 2)..]), "missed": starved}));
+        self.events.push(json!({"take": take.name, "from_us": take.began_us, "to_us": k.microseconds(), "loudest": loudest(sound), "tail": loudest(&sound[sound.len().saturating_sub(WAV_RATE as usize / 2)..]), "missed": starved, "usb_empty": k.m.soc.usb.audio_empty - take.usb_empty, "usb_underruns": k.m.soc.usb.audio_underruns - take.usb_underruns}));
         self.keep(&format!("{}.wav", take.name), wav::file(sound, 2, WAV_RATE))
     }
 
