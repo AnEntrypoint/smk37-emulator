@@ -1,0 +1,26 @@
+name: checks
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['crates/fm1-soc/src/check/**', 'crates/fm1-soc/src/faults.rs', 'crates/fm1-core/src/shadow.rs', 'crates/fm1-soc/examples/checked.rs', '.github/workflows/checks.yml']
+concurrency: {group: checks, cancel-in-progress: true}
+permissions: {contents: read}
+jobs:
+  released-firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env: {GH_TOKEN: '${{ github.token }}', CARGO_TERM_COLOR: never}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - run: cargo test --release --locked -p fm1-core shadow
+      - run: cargo test --release --locked --no-fail-fast -p fm1-soc --lib -- check:: faults::
+      - if: always()
+        run: cargo build --release --locked -p fm1-soc --example checked
+      - if: always()
+        run: |
+          mkdir "$RUNNER_TEMP/package"
+          gh release download v1.7.0 -R hugelton/Felucca -p 'felucca-1.7.0.fwsc' -O "$RUNNER_TEMP/package/felucca.fwsc"
+          timeout 1500 target/release/examples/checked "$RUNNER_TEMP/package/felucca.fwsc" 4000
+      - if: always()
+        run: timeout 1200 target/release/examples/checked "$RUNNER_TEMP/package/felucca.fwsc" 4000 7

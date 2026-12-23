@@ -22,6 +22,7 @@ use fm1_isa::{DecodeError, Instruction};
 #[cfg(native_jit)]
 mod jit;
 pub mod timing;
+pub mod shadow;
 mod pi32v2_exec;
 #[cfg(all(native_jit, target_arch = "aarch64"))]
 mod jit_a64;

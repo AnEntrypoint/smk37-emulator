@@ -329,6 +329,8 @@ pub struct Periph {
     pub script: VecDeque<(u64, Action)>,
     pub jack_out: Vec<(u64, u8)>,
     pub jack_overrun: u64,
+    pub(crate) overruns: u64,
+    pub(crate) overruns_by_source: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -480,6 +482,8 @@ impl Default for Periph {
             script: VecDeque::new(),
             jack_out: Vec::new(),
             jack_overrun: 0,
+            overruns: 0,
+            overruns_by_source: vec![0; 128],
         }
     }
 }
@@ -600,6 +604,7 @@ impl Periph {
             return due;
         }
         if self.cycles >= self.t5_next {
+            self.raised(IRQ_TIMER5, self.t5_pending);
             self.t5_pending = true;
             let period = self.t5_period();
             self.t5_next += period;
@@ -608,11 +613,13 @@ impl Periph {
             }
         }
         if self.cycles >= self.spi2_next {
+            self.raised(IRQ_SPI2, self.spi2_pending);
             self.spi2_pending = true;
             self.spi2_next = u64::MAX;
         }
         if self.cycles >= self.spi1_irq_at {
             self.spi1_irq_at = u64::MAX;
+            self.raised(IRQ_SPI1, self.spi1_pending);
             self.spi1_pending = true;
         }
         if self.cycles >= self.adc_next {
@@ -622,6 +629,7 @@ impl Periph {
         }
         for i in 0..4 {
             if self.cycles >= self.tmr[i].next {
+                self.raised(4 + i as u8, self.tmr[i].pending);
                 self.tmr[i].pending = true;
                 self.tmr[i].cnt0 = 0;
                 let t = &mut self.tmr[i];
@@ -636,6 +644,7 @@ impl Periph {
             }
         }
         if self.cycles >= self.tick_next {
+            self.raised(IRQ_OS_TICK, self.tick_pending);
             self.tick_pending = true;
             self.tick_start = self.tick_next;
             self.tick_next += self.tick_period();
@@ -650,12 +659,14 @@ impl Periph {
             // every channel CON1 sets up pends with the block: FM1 Open's driver takes its
             // interrupt from the receive channel 0 (pending bit 4), the stock one from transmit
             // channel 3 (bit 7)
+            let before = self.alnk_pend;
             for ch in 0..4 {
                 if (self.alnk_con1 >> (4 * ch)) & 0xf != 0 {
                     self.alnk_pend |= 0x10 << ch;
                 }
             }
             self.alnk_pend |= 0x80;
+            self.raised(IRQ_ALNK0, before == self.alnk_pend);
             self.alnk_next += self.half_period();
             self.audio_halves += 1;
         }
@@ -752,6 +763,8 @@ impl Periph {
             smk_vel_us: old.smk_vel_us,
             jack_out: old.jack_out,
             jack_overrun: old.jack_overrun,
+            overruns: old.overruns,
+            overruns_by_source: old.overruns_by_source,
             script: old.script,
             ..Default::default()
         };
@@ -919,6 +932,29 @@ impl Periph {
         self.t5_pending || self.alnk_pend & 0xf0 != 0 || self.ilat != 0 || self.tick_pending || self.spi1_pending || self.exc_pending
             || self.tmr.iter().any(|t| t.pending) || self.adc_irq || self.spi2_pending || self.uart_irq
             || self.usb_sof_irq || self.usb_ctrl_irq || self.radio_irqs.0 || self.radio_irqs.1
+    }
+
+    fn raised(&mut self, source: u8, still_pending: bool) {
+        if still_pending {
+            self.overruns += 1;
+            self.overruns_by_source[source as usize] += 1;
+        }
+    }
+
+    pub(crate) fn irq_priority(&self, core: u32, n: u8) -> u8 {
+        let bank = if core == 0 { &self.icfg } else { &self.icfg1 };
+        (bank[(n >> 3) as usize] >> ((n & 7) * 4) >> 1 & 7) as u8
+    }
+
+    pub(crate) fn pending_sources(&self) -> u128 {
+        let single = [
+            (1, self.exc_pending), (IRQ_TIMER5, self.t5_pending), (IRQ_OS_TICK, self.tick_pending), (IRQ_SPI1, self.spi1_pending), (IRQ_SARADC, self.adc_irq),
+            (IRQ_SPI2, self.spi2_pending), (IRQ_UART1, self.uart_irq), (IRQ_USB_SOF, self.usb_sof_irq), (IRQ_USB_CTRL, self.usb_ctrl_irq),
+            (crate::radio::IRQ_RECEIVED, self.radio_irqs.0), (crate::radio::IRQ_EVENT, self.radio_irqs.1),
+            (4, self.tmr[0].pending), (5, self.tmr[1].pending), (6, self.tmr[2].pending), (7, self.tmr[3].pending),
+            (IRQ_ALNK0, self.alnk_pend & 0xf0 != 0 && self.alnk_con0 & 0x800 != 0),
+        ];
+        single.into_iter().fold((self.ilat as u128 & 0xff) << 120, |all, (n, is)| all | (is as u128) << n)
     }
 
     pub(crate) fn set_radio(&mut self, next: u64, irqs: (bool, bool)) {
@@ -1258,7 +1294,10 @@ impl Periph {
                 }
             }
             0x1eef0f4 => self.tick_prd = v,
-            0x1eef1a0 => self.ilat |= v,
+            0x1eef1a0 => {
+                for bit in 0..8u8 { if v >> bit & 1 != 0 { self.raised(120 + bit, self.ilat >> bit & 1 != 0); } }
+                self.ilat |= v
+            }
             0x1eef1a4 => self.ilat &= !v,
             0x12100 => {
                 let u = &mut self.uart;

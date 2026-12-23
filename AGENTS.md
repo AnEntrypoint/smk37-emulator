@@ -11,3 +11,13 @@
 - Firmware packages, flash images and device tokens are never committed.
 - A part is changed only with its evidence, and docs/ACCURACY.md is changed in the same commit.
 - Nothing is sent to a Pi before a turn is agreed in mc-420's queue.
+
+## Checked runs (`fm1_soc::check`, `fm1_soc::faults`)
+
+- `Machine::check` goes on right after the machine is built: what RAM holds then counts as loaded, everything else as never written.
+- A checked run is interpreted, one instruction or pair at a time. Undefined values are followed by running the instruction again with
+  other values in the undefined bits; a report comes when an address, a branch or a peripheral depends on them, never for a copy.
+- Loads from the unused part of a known stack are taken as defined, for the scans that measure stack use.
+- `WroteOutside` needs a store that continues its own stride out of an object into bytes already in use, so clearing and copying at the start stay quiet.
+- Own-stack accesses are left out of the race check. DMA counts as writing, its reads are not checked.
+- Faults look at the machine between pieces of a run; the moment is exact to one instruction for planned ones, to 64 while a cut waits for a flash operation.

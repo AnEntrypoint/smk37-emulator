@@ -10,6 +10,7 @@ pub struct Ram {
     /// Writes to code words so far: while it stays the same, no block built from RAM can have
     /// changed (the CPU skips comparing their bytes with memory).
     pub code_writes: u64,
+    log: Option<Vec<(u32, u32)>>,
 }
 
 impl Ram {
@@ -18,7 +19,23 @@ impl Ram {
             data: vec![0; size],
             code: vec![0; size / 4 + 1],
             code_writes: 0,
+            log: None,
         }
+    }
+
+    pub(crate) fn log_writes(&mut self) {
+        self.code.fill(1);
+        self.log = Some(Vec::new());
+    }
+
+    pub(crate) fn logged(&mut self) -> Vec<(u32, u32)> {
+        self.log.as_mut().map_or(Vec::new(), std::mem::take)
+    }
+
+    #[cold]
+    fn note_write(&mut self, a: usize, bytes: u32) {
+        self.code_writes += 1;
+        if let Some(log) = self.log.as_mut() { log.push((a as u32, bytes)); }
     }
 
     /// Bytes lo..hi hold code: their words are watched from now on. (From lo - 3: a store that
@@ -42,9 +59,9 @@ impl Ram {
     }
 
     #[inline(always)]
-    fn wrote(&mut self, a: usize) {
+    fn wrote(&mut self, a: usize, bytes: u32) {
         if self.code[a >> 2] != 0 {
-            self.code_writes += 1;
+            self.note_write(a, bytes);
         }
     }
 
@@ -81,19 +98,19 @@ impl Ram {
     }
 
     pub fn write8(&mut self, addr: u32, value: u8) {
-        self.wrote(addr as usize);
+        self.wrote(addr as usize, 1);
         self.data[addr as usize] = value;
     }
 
     pub fn write16(&mut self, addr: u32, value: u16) {
         let a = addr as usize;
-        self.wrote(a);
+        self.wrote(a, 2);
         self.data[a..a + 2].copy_from_slice(&value.to_le_bytes());
     }
 
     pub fn write32(&mut self, addr: u32, value: u32) {
         let a = addr as usize;
-        self.wrote(a);
+        self.wrote(a, 4);
         self.data[a..a + 4].copy_from_slice(&value.to_le_bytes());
     }
 

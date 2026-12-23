@@ -1375,7 +1375,9 @@ pub struct Machine {
     pub usr: Option<usize>,
     pub usr_layout: UsrLayout,
     /// a tick already spent on cpu0's next instruction (`run_blocks`)
-    pending_tick: bool,
+    pub(crate) pending_tick: bool,
+    pub(crate) check: Option<Box<crate::check::Checker>>,
+    pub(crate) faults: Option<Box<crate::faults::Faults>>,
     /// why it halted, once it has
     halt: Option<String>,
     /// the flash chip as booted: what `changed_sectors` compares it with
@@ -1415,7 +1417,7 @@ impl Machine {
 
     fn booted(cpu: Cpu, soc: Soc, usr: Option<usize>, usr_layout: UsrLayout) -> Machine {
         let flash0 = soc.flash.mem.clone();
-        Machine { cpu, cpu1: None, soc, usr, usr_layout, pending_tick: false, halt: None, flash0 }
+        Machine { cpu, cpu1: None, soc, usr, usr_layout, pending_tick: false, check: None, faults: None, halt: None, flash0 }
     }
 
     /// A bare image mapped at the XIP base and entered at `entry`: a blank flash chip, no board
@@ -1450,6 +1452,16 @@ impl Machine {
     pub fn run(&mut self, n: u32) -> Result<(), String> {
         if let Some(why) = &self.halt {
             return Err(why.clone());
+        }
+        if self.faults.is_some() {
+            return self.run_with_faults(n);
+        }
+        self.run_piece(n)
+    }
+
+    pub(crate) fn run_piece(&mut self, n: u32) -> Result<(), String> {
+        if self.check.is_some() {
+            return self.run_checked(n);
         }
         let jit = self.cpu.jit_on;
         // (cpu1's compiled code counts its helper calls when cpu0's does: `Cpu::profile`)

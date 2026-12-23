@@ -84,6 +84,20 @@ pub struct SpiFlash {
     pub times: Option<FlashTimes>,
     pub busy_until: u64,
     pub refused_while_busy: u64,
+    pub fails_next: Option<Failure>,
+    pub remembers: bool,
+    pub under_way: Option<UnderWay>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure { NothingDone, HalfDone }
+
+#[derive(Clone, Debug)]
+pub struct UnderWay {
+    pub at: usize,
+    pub before: Vec<u8>,
+    pub began: u64,
+    pub ends: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +141,9 @@ impl SpiFlash {
             times: None,
             busy_until: 0,
             refused_while_busy: 0,
+            fails_next: None,
+            remembers: false,
+            under_way: None,
         }
     }
 
@@ -144,6 +161,29 @@ impl SpiFlash {
         if let Some(times) = self.times {
             self.busy_until = self.now + (us(times) as u128 * self.hz as u128 / 1_000_000) as u64;
         }
+    }
+
+    fn remember(&mut self, at: usize, bytes: usize) {
+        if self.remembers {
+            let before = self.mem[at..(at + bytes).min(FLASH_SIZE)].to_vec();
+            self.under_way = Some(UnderWay { at, before, began: self.now, ends: self.busy_until.max(self.now) });
+        }
+    }
+
+    pub(crate) fn lose_power(&mut self, done_permille: usize, noise: impl Fn(usize) -> u8) {
+        const HALF_CHANGED: usize = 64;
+        if let Some(op) = self.under_way.take() {
+            let done = op.before.len() * done_permille.min(1000) / 1000;
+            for (i, &was) in op.before.iter().enumerate().skip(done) {
+                let now = &mut self.mem[op.at + i];
+                let changed = if i < done + HALF_CHANGED { noise(i) } else { 0 };
+                *now = *now & changed | was & !changed;
+            }
+            self.changed = Some((op.at, op.at + op.before.len()));
+            self.revision = self.revision.wrapping_add(1);
+        }
+        self.chip_reset();
+        (self.wel, self.busy_until) = (false, 0);
     }
 
     pub fn set_cs(&mut self, low: bool) {
@@ -166,6 +206,7 @@ impl SpiFlash {
                 self.addr &= !0xff;
             }
             let n = match self.op() { Some(true) => self.pending_prog.len(), Some(false) => self.pending_prog.len() / 2, None => 0 };
+            self.remember(self.addr as usize & (FLASH_SIZE - 1), n);
             for (i, b) in self.pending_prog.iter().take(n).enumerate() {
                 let a = (self.addr as usize + i) & (FLASH_SIZE - 1);
                 self.mem[a] &= *b;
@@ -247,6 +288,7 @@ impl SpiFlash {
     /// One more erase / program: Some(true) done whole, Some(false) cut half way, None after the cut.
     fn op(&mut self) -> Option<bool> {
         self.ops += 1;
+        if let Some(failure) = self.fails_next.take() { return (failure == Failure::HalfDone).then_some(false); }
         match self.cut_at {
             Some(c) if self.ops > c => None,
             Some(c) if self.ops == c => Some(false),
@@ -276,6 +318,7 @@ impl SpiFlash {
         if n == 0 {
             return;
         }
+        self.remember(base, n);
         for b in &mut self.mem[base..(base + n).min(FLASH_SIZE)] {
             *b = 0xff;
         }

@@ -43,6 +43,8 @@ pub mod spiflash;
 pub mod central;
 pub mod radio;
 pub mod reality;
+pub mod check;
+pub mod faults;
 pub mod usb;
 
 pub use lcd::{write_bmp, Lcd};
