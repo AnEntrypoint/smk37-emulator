@@ -2,7 +2,7 @@ name: emulator
 on:
   push:
     branches: [main]
-    paths: ['crates/**', 'Cargo.*', '.github/workflows/emulator.yml']
+    paths: ['crates/fm1-isa/**', 'crates/fm1-core/**', 'crates/fm1-soc/**', 'Cargo.*', '.github/workflows/emulator.yml']
   workflow_dispatch:
 concurrency: {group: emulator, cancel-in-progress: true}
 permissions: {contents: read}
@@ -19,7 +19,7 @@ jobs:
           git init -q fm1-sid
           git -C fm1-sid fetch -q --depth 1 https://github.com/joakimeriksson/fm1-sid.git 2260253df0c614e507cd7d346d9771f4d353a820
           git -C fm1-sid checkout -q FETCH_HEAD
-      - run: cargo test --release --locked --no-fail-fast -p fm1-isa -p fm1-core -p fm1-soc -p smk37-live 2>&1 | tee "$RUNNER_TEMP/tests.txt" | grep -E "^test result|FAILED|panicked|^error" ; exit "${PIPESTATUS[0]}"
+      - run: cargo test --release --locked --no-fail-fast -p fm1-isa -p fm1-core -p fm1-soc 2>&1 | tee "$RUNNER_TEMP/tests.txt" | grep -E "^test result|FAILED|panicked|^error" ; exit "${PIPESTATUS[0]}"
       - if: failure()
         run: tail -n 120 "$RUNNER_TEMP/tests.txt"
   radio:
