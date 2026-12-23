@@ -57,6 +57,9 @@ pub trait Bus {
     fn fetch32(&mut self, addr: u32) -> u32 {
         self.read32(addr)
     }
+    fn look32(&mut self, addr: u32) -> u32 {
+        self.fetch32(addr)
+    }
     fn write8(&mut self, addr: u32, value: u8);
     fn write16(&mut self, addr: u32, value: u16);
     fn write32(&mut self, addr: u32, value: u32);
@@ -7740,7 +7743,7 @@ fn flags_read_later<B: Bus>(bus: &mut B, pc: u32) -> bool {
         while left > 0 && visits < FLAG_VISITS {
             left -= 1;
             visits += 1;
-            let win = (bus.fetch32(pc + 4) as u64) << 32 | bus.fetch32(pc) as u64;
+            let win = (bus.look32(pc.wrapping_add(4)) as u64) << 32 | bus.look32(pc) as u64;
             let Ok(i) = decode_any(win, pc) else { break };
             if reads_psr_flags(&i) {
                 return true;

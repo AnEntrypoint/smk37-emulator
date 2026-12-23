@@ -72,6 +72,7 @@ impl Bus for Core1Bus<'_> {
     fn fetch32(&mut self, a: u32) -> u32 {
         self.soc.fetch32(a)
     }
+    fn look32(&mut self, a: u32) -> u32 { self.soc.look32(a) }
     fn write8(&mut self, a: u32, v: u8) {
         self.soc.write8(a, v);
         self.stop_at_reset();
@@ -172,6 +173,7 @@ impl Bus for Core1Loads<'_> {
     fn fetch32(&mut self, a: u32) -> u32 {
         self.0.fetch32(a)
     }
+    fn look32(&mut self, a: u32) -> u32 { self.0.look32(a) }
     fn write8(&mut self, a: u32, v: u8) {
         self.0.write8(a, v)
     }
@@ -447,6 +449,7 @@ impl Bus for ProbeBus<'_> {
     fn fetch32(&mut self, a: u32) -> u32 {
         if self.load(a) { self.soc.fetch32(a) } else { 0 }
     }
+    fn look32(&mut self, a: u32) -> u32 { if self.load(a) { self.soc.look32(a) } else { 0 } }
     fn write8(&mut self, a: u32, v: u8) {
         if self.store(a, 1, a & !3) {
             self.soc.write8(a, v)
@@ -578,6 +581,7 @@ impl Bus for QuietBus<'_, '_> {
     fn fetch32(&mut self, a: u32) -> u32 {
         if self.load(a, 4) { self.bus.fetch32(a) } else { 0 }
     }
+    fn look32(&mut self, a: u32) -> u32 { if self.load(a, 4) { self.bus.look32(a) } else { 0 } }
     fn write8(&mut self, a: u32, v: u8) {
         if self.store(a, 1) {
             self.bus.write8(a, v)

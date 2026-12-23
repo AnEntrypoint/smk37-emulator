@@ -68,6 +68,7 @@ impl<B: Bus> Bus for Watched<'_, B> {
         v
     }
     fn fetch32(&mut self, a: u32) -> u32 { self.inner.fetch32(a) }
+    fn look32(&mut self, a: u32) -> u32 { self.inner.look32(a) }
     fn write8(&mut self, a: u32, v: u8) {
         self.note(a, 1, true, v as u32);
         self.inner.write8(a, v)
@@ -138,6 +139,7 @@ impl<B: Bus> Bus for Replay<'_, B> {
     fn read16(&mut self, a: u32) -> u16 { self.load(a, 2) as u16 }
     fn read32(&mut self, a: u32) -> u32 { self.load(a, 4) }
     fn fetch32(&mut self, a: u32) -> u32 { self.code.fetch32(a) }
+    fn look32(&mut self, a: u32) -> u32 { self.code.look32(a) }
     fn write8(&mut self, a: u32, v: u8) { self.store(a, 1, v as u32) }
     fn write16(&mut self, a: u32, v: u16) { self.store(a, 2, v as u32) }
     fn write32(&mut self, a: u32, v: u32) { self.store(a, 4, v) }

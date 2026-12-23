@@ -1364,6 +1364,13 @@ impl Bus for Soc {
         self.read32(addr)
     }
 
+    fn look32(&mut self, addr: u32) -> u32 {
+        match self.region(addr) {
+            Region::Ram | Region::Xip | Region::XipFlash | Region::Ovl | Region::Sram2 => self.fetch32(addr),
+            _ => 0,
+        }
+    }
+
     #[inline(always)]
     fn write8(&mut self, addr: u32, value: u8) {
         let o = addr.wrapping_sub(RAM_BASE);
@@ -1978,6 +1985,16 @@ mod tests {
             assert!((0..64).all(|i| soc.read8(RAM_BASE + 0x100 + i) == i as u8 ^ 0x5a), "command {command:#x}");
             for i in 0..64 { soc.write8(RAM_BASE + 0x100 + i, 0); }
         }
+    }
+
+    #[test]
+    fn a_look_ahead_of_the_decoder_touches_nothing() {
+        let mut soc = Soc::new(1 << 16, vec![7; 0x100]);
+        soc.write32(0x1eee340, 0x3f0030);
+        assert_eq!((soc.look32(0x10), soc.dbg_cause), (0, 0), "no exception for the NULL page");
+        assert_eq!(soc.look32(XIP_BASE), 0x0707_0707);
+        soc.fetch32(0x10);
+        assert_ne!(soc.dbg_cause, 0, "a real fetch there still trips the guard");
     }
 
     #[test]
