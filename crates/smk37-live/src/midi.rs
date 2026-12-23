@@ -47,7 +47,7 @@ pub fn kind(message: &[u8]) -> String {
     if message.starts_with(&LINK) && message.len() > 6 {
         let name = match message[5] {
             0x01 => "ANNOUNCE", 0x0F => "BYE", 0x10 => "TIME", 0x11 => "LOOP", 0x12 => "NAME", 0x13 => "VALUES", 0x14 => "HOLD", 0x15 => "UNDO",
-            0x16 => "LEVEL", 0x17 => "BEAT", 0x18 => "PLACES IN USE", 0x19 => "SYNTH", 0x1A => "SYNTH TEXT", 0x1B => "NOT THERE", 0x1C => "STATES",
+            0x16 => "LIMITING", 0x17 => "BEAT", 0x18 => "PLACES IN USE", 0x19 => "SYNTH", 0x1A => "SYNTH TEXT", 0x1B => "NOT THERE", 0x1C => "STATES",
             0x1D => "OUTLINE", 0x1E => "HOLDS", 0x1F => "PENDING", 0x41 => "HELLO", 0x42 => "MODE", 0x43 => "TEMPO", 0x45 => "REFRESH", 0x46 => "PLACES",
             other => return format!("UNKNOWN {other:02X}"),
         };
@@ -64,18 +64,15 @@ pub fn kind(message: &[u8]) -> String {
 }
 
 #[derive(Default)]
-pub struct Traffic { unpacker: Unpacker, pub packets: u64, pub bytes: u64, pub kinds: BTreeMap<String, u64>, pub last: Vec<Vec<u8>> }
+pub struct Traffic { unpacker: Unpacker, pub packets: u64, pub bytes: u64, pub kinds: BTreeMap<String, u64> }
 
 impl Traffic {
-    pub fn count(&mut self, packet: &[u8]) {
+    pub fn count(&mut self, packet: &[u8]) -> Vec<Vec<u8>> {
         self.packets += 1;
         self.bytes += packet.len() as u64;
-        for message in self.unpacker.feed(packet) {
-            *self.kinds.entry(kind(&message)).or_default() += 1;
-            self.last.push(message);
-        }
-        let old = self.last.len().saturating_sub(256);
-        self.last.drain(..old);
+        let messages = self.unpacker.feed(packet);
+        for message in &messages { *self.kinds.entry(kind(message)).or_default() += 1; }
+        messages
     }
     pub fn of(&self, kind: &str) -> u64 { self.kinds.get(kind).copied().unwrap_or(0) }
 }

@@ -3,7 +3,8 @@ use fm1_soc::reality::Reality;
 use fm1_soc::spiflash::FlashTimes;
 use smk37_live::keyboard::{flash_with_modules, Keyboard, Setup};
 use smk37_live::page::Page;
-use smk37_live::session::{Session, Way};
+use smk37_live::session::Session;
+use smk37_live::tie::Way;
 use std::path::Path;
 
 const USAGE: &str = "smk37 play <package.fwsc> [--modules file] [--flash file] [--page port] [--mc420 host:port] [--interval units] [--worn] [--strict] [--loss share]
@@ -74,7 +75,7 @@ fn meet(a: &Arguments) -> Result<(), String> {
     let began = std::time::Instant::now();
     while !session.linked() {
         session.step()?;
-        if began.elapsed().as_secs() > 60 { return Err(format!("no link within a minute: {}", session.trouble)); }
+        if began.elapsed().as_secs() > 60 { return Err(format!("no link within a minute: {}", session.trouble())); }
     }
     println!("linked after {:.1} s", began.elapsed().as_secs_f64());
     let zero = session.k.microseconds();
@@ -92,13 +93,14 @@ fn meet(a: &Arguments) -> Result<(), String> {
     }
     let pace = &session.pace;
     println!("{:.0} % of real speed, {:.0} ms lost in {} slips", pace.speed * 100.0, pace.time_lost_ms, pace.slips);
-    for (way, t) in [("keyboard to MC-420", &session.up), ("MC-420 to keyboard", &session.down)] {
+    for (way, t) in session.tie.iter().flat_map(|tie| [("keyboard to MC-420", &tie.up), ("MC-420 to keyboard", &tie.down)]) {
         println!("{way}: {} packets, {} bytes, {:?}", t.packets, t.bytes, t.kinds);
     }
     println!("{:?}", session.k.m.soc.radio.counts);
-    if !session.linked() || session.links != 1 { return Err(format!("the link broke: {} links, {}", session.links, session.trouble)); }
-    if session.up.of("note") == 0 { return Err("no note left the keyboard".into()); }
-    if session.up.of("HELLO") > 0 && session.down.of("ANNOUNCE") == 0 { return Err("the MC-420 did not answer HELLO".into()); }
+    let tie = session.tie.as_ref().ok_or("no way to an MC-420")?;
+    if !session.linked() || tie.links != 1 { return Err(format!("the link broke: {} links, {}", tie.links, session.trouble())); }
+    if tie.up.of("note") == 0 { return Err("no note left the keyboard".into()); }
+    if tie.up.of("HELLO") > 0 && tie.down.of("ANNOUNCE") == 0 { return Err("the MC-420 did not answer HELLO".into()); }
     Ok(())
 }
 

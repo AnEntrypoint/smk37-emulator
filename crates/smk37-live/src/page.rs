@@ -153,7 +153,7 @@ impl Seat {
 }
 
 fn state(session: &mut Session) -> Value {
-    let (sent, received) = session.counts();
+    let (sent, received) = session.tie.as_ref().map_or((0, 0), |t| t.counts());
     let pace = &session.pace;
     let central = &session.k.m.soc.radio.central;
     json!({
@@ -167,7 +167,7 @@ fn state(session: &mut Session) -> Value {
         "linked": session.linked(),
         "sent": sent,
         "received": received,
-        "trouble": session.trouble,
+        "trouble": session.trouble(),
     })
 }
 
