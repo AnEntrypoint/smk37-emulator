@@ -200,6 +200,16 @@ fn a_stack_past_its_end_is_found_and_its_depth_is_told() {
 }
 
 #[test]
+fn the_step_into_the_program_goes_on_with_the_other_stack() {
+    let mut m = simple(&[[RETURN_FROM_INTERRUPT.to_vec(), PUSH.repeat(4)].concat()]);
+    (m.cpu.user, m.cpu.usp, m.cpu.reti) = (false, STACK - 64, XIP_BASE + 2);
+    let limits = vec![StackLimit { name: "program".into(), low: STACK - 96, high: STACK - 64 }, StackLimit { name: "interrupts".into(), low: STACK - 64, high: STACK }];
+    let (kinds, m) = look(m, Checks { stack_limits: limits, ..Checks::default() }, 40);
+    assert_eq!(kinds, []);
+    assert_eq!(m.stacks().iter().map(|s| (s.from, s.depth())).max_by_key(|s| s.1), Some((STACK - 64, 16)));
+}
+
+#[test]
 fn a_stack_that_reaches_an_object_is_found_without_limits() {
     let run = |object: u32| look(simple(&[PUSH.repeat(10)]), Checks { symbols: vec![data("table", object, 16)], ..Checks::default() }, 40).0;
     assert_eq!(run(STACK - 48), [Kind::StackOverflow]);

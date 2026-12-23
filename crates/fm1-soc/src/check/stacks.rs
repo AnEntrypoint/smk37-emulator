@@ -104,6 +104,10 @@ impl Stacks {
         }
         if cpu.sp == 0 || cpu.sp == before.sp && (self.courses[core].main.is_some() || levels > 0) { return None; }
         let sp = cpu.sp;
+        if before.depth == 0 && levels == 0 && cpu.user != before.user {
+            self.switched(core, sp);
+            return None;
+        }
         let at = match self.courses[core].entries.last().copied() {
             Some(entry) => {
                 if sp > entry.sp || entry.sp - sp >= ONE_STACK_SPANS { return None; }
@@ -118,6 +122,17 @@ impl Stacks {
         used.calls.clear();
         used.calls.extend(self.courses[core].frames.iter().rev().take(CALLS_SHOWN).map(|f| f.site));
         Some((from, sp))
+    }
+
+    fn switched(&mut self, core: usize, sp: u32) {
+        let same = |u: &StackUse| u.core as usize == core && u.interrupt_level.is_none() && u.from == sp;
+        let at = self.uses.iter().position(same).unwrap_or_else(|| {
+            self.uses.push(StackUse { core: core as u8, interrupt_level: None, from: sp, lowest: sp, at_us: 0, pc: 0, calls: vec![] });
+            self.uses.len() - 1
+        });
+        let course = &mut self.courses[core];
+        course.frames.clear();
+        course.main = Some(at);
     }
 
     fn record(&mut self, core: usize, interrupt_level: Option<u8>, from: u32) -> usize {

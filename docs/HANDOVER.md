@@ -2,9 +2,11 @@
 
 How true each part is: [ACCURACY.md](ACCURACY.md).
 
-## Programs
-- `smk37` (`crates/smk37-live`): `play` (page on 127.0.0.1:8037, link to an MC-420), `probe` (radio check), `meet` (joins an MC-420, plays keys, counts messages by kind).
+## The tool
+- `smk37` (`crates/smk37-live`, launcher `./smk37`, linked from ~/.local/bin): `smk37 help` is the list. Firmware and tool are fetched once into ~/.cache/smk37. A binary in ~/.cache/smk37/tool/here goes before the fetched one until `smk37 update`.
+- In a workflow: `uses: AnEntrypoint/smk37-emulator/tool@main`.
 - `smk37-air` (`crates/smk37-air`): lets this computer's Bluetooth appear as the keyboard. It answers like an MC-420's lab door, so `smk37 play --mc420 127.0.0.1:9403` talks to it.
+- `play` and `run` were first tried on 2026-12-23 with run 51343717054 of our firmware: real time with 28 % to spare on the shared workstation; its cases still fail, since that build has little of the control map.
 
 ## Pieces
 - Radio at register level and the MC-420's end of it: `fm1-soc/src/radio.rs`, `central.rs`. Off until `Soc::radio_on`.
@@ -20,11 +22,12 @@ How true each part is: [ACCURACY.md](ACCURACY.md).
 ## With a real MC-420
 
     ssh -N -L 9402:127.0.0.1:9402 root@<mc-420>
-    LAB_TOKEN=... smk37 play package.fwsc --modules modules.bin --mc420 127.0.0.1:9402
+    LAB_TOKEN=... smk37 play --mc420 127.0.0.1:9402
 
 It needs an image with the lab door (f3ad75fb) and a turn agreed through its queue file. Not done yet.
 
 ## Open
 - `smk37-air` has not been on the air. It refuses to start while another program offers a Bluetooth MIDI service, as PipeWire does on this computer.
-- The live partner for `smk37-instrument/instrument/cases/partner.rs`, once that repository builds on this emulator.
-- `fit.rs` and the jack's clock for the firmware agent.
+- V016 (read in its code, to be played through by `smk37 flash`): it keeps the calibration at 0xC1000 if "trimdat" is at 0xC1224 and the pedal's curve rises; without "usrdata" at 0xEAFF8 it erases 0xC0000-0xDFFFF and sets its own area up afresh.
+- m-bootloader 3.1 is not reachable in the emulator yet.
+- The MC-420's program beside `run` over a good and a poor link, with restarts on both sides (artifact aloop-x86_64-ubuntu of mc-420's wifi-clock runs).

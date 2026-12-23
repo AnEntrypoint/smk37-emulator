@@ -4,6 +4,7 @@ shelf=${XDG_CACHE_HOME:-$HOME/.cache}/smk37/tool
 repository=AnEntrypoint/smk37-emulator
 newest() { ls -1 "$shelf" 2>/dev/null | grep -E '^[0-9]+$' | sort -n | tail -1; }
 have=$(newest || true)
+if [ -x "$shelf/here/smk37" ] && [ "${1:-}" != update ]; then exec "$shelf/here/smk37" "$@"; fi
 if [ -z "$have" ] || [ "${1:-}" = update ]; then
     run=$(timeout 40 gh run list -R "$repository" -w smk37.yml -b main -s success -L 1 --json databaseId --jq '.[0].databaseId')
     if [ -n "$run" ] && [ ! -x "$shelf/$run/smk37" ]; then
@@ -15,5 +16,5 @@ if [ -z "$have" ] || [ "${1:-}" = update ]; then
     fi
     have=$(newest)
 fi
-if [ "${1:-}" = update ]; then echo "smk37 $have"; exit 0; fi
+if [ "${1:-}" = update ]; then rm -rf "$shelf/here"; echo "smk37 $have"; exit 0; fi
 exec "$shelf/$have/smk37" "$@"

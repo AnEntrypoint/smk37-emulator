@@ -5,6 +5,7 @@ pub mod chip;
 pub mod compare;
 pub mod crew;
 pub mod delay;
+pub mod examine;
 pub mod flash;
 pub mod hear;
 pub mod keyboard;

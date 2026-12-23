@@ -1,3 +1,4 @@
+use crate::examine::Examination;
 use fm1_core::Bus;
 use fm1_soc::machine::{Machine, Options};
 use fm1_soc::reality::Reality;
@@ -12,6 +13,7 @@ const COMMAND_MODULES: u8 = 84;
 const SETTLED_AFTER_MS: u64 = 5000;
 const CHIP: [u8; 3] = [0xB3, 0x60, 0x14];
 const LOADER_HOME: u32 = 0x01C0_A800;
+const EMPTY_PACKETS_NOTED: u64 = 20;
 const SECTOR: usize = 4096;
 const INSTRUCTIONS_A_LOOK: u32 = 1000;
 const KEY_TRAVEL_US: u32 = 8000;
@@ -48,6 +50,7 @@ pub struct Setup {
     pub reality: Reality,
     pub flash_times: Option<FlashTimes>,
     pub radio: bool,
+    pub examine: Option<&'static Examination>,
 }
 
 impl Setup {
@@ -62,17 +65,23 @@ pub struct Keyboard {
     pub radio_heard: Vec<Heard>,
     pub writes: Vec<Write>,
     pub touched: BTreeSet<usize>,
+    pub usb_empty_at: Vec<u64>,
     sound_from: usize,
     guarded: Vec<(usize, Vec<u8>)>,
     flash_seen: u32,
     flash_operations: u32,
     flash_was: Vec<u8>,
+    examine: Option<&'static Examination>,
+}
+
+impl Drop for Keyboard {
+    fn drop(&mut self) { if let Some(e) = self.examine { e.end(&self.m); } }
 }
 
 impl Keyboard {
     fn around(m: Machine) -> Keyboard {
         let (flash_operations, flash_was, flash_seen) = (m.soc.flash.ops, m.soc.flash.mem.clone(), m.soc.flash.revision);
-        Keyboard { m, heard: vec![], jack_heard: vec![], radio_heard: vec![], writes: vec![], touched: BTreeSet::new(), sound_from: 0, guarded: vec![], flash_seen, flash_operations, flash_was }
+        Keyboard { m, heard: vec![], jack_heard: vec![], radio_heard: vec![], writes: vec![], touched: BTreeSet::new(), usb_empty_at: vec![], sound_from: 0, guarded: vec![], flash_seen, flash_operations, flash_was, examine: None }
     }
 
     pub fn on(package: &[u8], flash: Option<&[u8]>, setup: Setup) -> Result<Keyboard, String> {
@@ -82,7 +91,10 @@ impl Keyboard {
         m.soc.make_real(setup.reality, setup.flash_times);
         m.soc.usb_plug();
         if setup.radio { m.soc.radio_on(); }
-        Ok(Keyboard::around(m))
+        if let Some(e) = setup.examine { e.begin(&mut m, package); }
+        let mut k = Keyboard::around(m);
+        k.examine = setup.examine;
+        Ok(k)
     }
 
     pub fn loader(image: &[u8], flash: &[u8]) -> Keyboard {
@@ -113,6 +125,8 @@ impl Keyboard {
     fn collect(&mut self) {
         let at_us = self.microseconds();
         self.watch_flash(at_us);
+        let empty = self.m.soc.usb.audio_empty.min(EMPTY_PACKETS_NOTED) as usize;
+        while self.usb_empty_at.len() < empty { self.usb_empty_at.push(at_us); }
         self.m.soc.usb.events.clear();
         for bytes in self.m.soc.usb.midi_take() { self.heard.push(Heard { at_us, bytes }); }
         for (cycles, byte) in std::mem::take(&mut self.m.soc.periph.jack_out) {

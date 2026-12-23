@@ -1,3 +1,4 @@
+use crate::examine::Examination;
 use crate::hear::{at_places, cents, every, Sound, RATE};
 use crate::keyboard::*;
 use crate::midi::LINK;
@@ -23,7 +24,7 @@ const BUTTONS: [(&str, u8); 18] = [
 #[derive(Clone)]
 pub struct Case { pub name: String, setups: Vec<String>, cold: bool, strict: bool, lines: Vec<String> }
 
-struct Known { shown: u32, drums: Vec<Sound>, base: f32 }
+struct Known { shown: u32, drums: Vec<Sound>, base: f32, examine: Option<&'static Examination> }
 
 struct Look { at: u64, pads: [u32; 16], lamps: Vec<f32> }
 
@@ -99,7 +100,7 @@ fn dial_index(name: &str) -> usize { name[1..].parse::<usize>().unwrap() - 1 + i
 
 impl<'a> Player<'a> {
     fn new(known: &'a Known, package: &'a [u8], flash: &[u8], strict: bool, partners: &'a (dyn Fn() -> Box<dyn Partner> + Sync)) -> Result<Player<'a>, String> {
-        Ok(Player { k: Keyboard::on(package, Some(flash), Setup { strict, radio: partners().by_radio(), ..Default::default() })?, known, package, strict, jack: vec![], starts: vec![], began: HashMap::new(), partner: partners(), heard: vec![],
+        Ok(Player { k: Keyboard::on(package, Some(flash), Setup { strict, radio: partners().by_radio(), examine: known.examine, ..Default::default() })?, known, package, strict, jack: vec![], starts: vec![], began: HashMap::new(), partner: partners(), heard: vec![],
             looks: vec![], recordings: HashMap::new(), pressed: HashMap::new(), presses: 0, watched: HashMap::new(), late: 0, dials: vec![], lights: vec![], problems: vec![] })
     }
     fn now(&self) -> u64 { self.k.microseconds() / 1000 }
@@ -253,6 +254,7 @@ impl<'a> Player<'a> {
             }
             ("brighter" | "darker", _) => { let (x, y) = (s.brightness(), other(3).brightness()); (if w[1] == "brighter" { x > y * 1.05 } else { x < y / 1.05 }, format!("{x:.0} against {y:.0} Hz")) }
             ("thinner", _) => { let (x, y) = (s.lows(), other(3).lows()); (x < y - 3.0, format!("lows {x:.1} against {y:.1} dB")) }
+            ("same", _) if s.silent() || other(3).silent() => (false, "silence is not the same as anything".into()),
             ("same", _) => { let far = s.far_from(&other(3)); (far < 2.5, format!("{far:.1} dB apart")) }
             ("differs", _) => { let far = s.far_from(&other(3)); (far > 1.5, format!("{far:.1} dB apart")) }
             ("pitch", "any") => (s.pitch().is_some(), "no pitch".into()),
@@ -267,6 +269,7 @@ impl<'a> Player<'a> {
                 let note = found.map(|f| (cents(f, 261.63) / 100.0).round() as i32 - root);
                 (note.map_or(false, |n| [0, 2, 3, 5, 7, 8, 10].contains(&n.rem_euclid(12))), format!("heard {found:?} Hz"))
             }
+            ("has", _) if a.silent() => (false, "it is silent".into()),
             (verb @ ("has" | "lacks"), what) => {
                 let key = &w[3];
                 match w.get(4).map(String::as_str) {
@@ -520,7 +523,7 @@ impl<'a> Player<'a> {
                 "power" => {
                     let flash = self.k.flash();
                     let radio = self.partner.by_radio();
-                    self.k = Keyboard::on(self.package, Some(&flash), Setup { strict: self.strict, radio, ..Default::default() }).expect("the same package started before");
+                    self.k = Keyboard::on(self.package, Some(&flash), Setup { strict: self.strict, radio, examine: self.known.examine, ..Default::default() }).expect("the same package started before");
                     writes = 0;
                     self.partner.keyboard_restarts();
                     self.looks.clear();
@@ -587,8 +590,14 @@ impl Shelf {
             let setups = b[2].split(' ').skip(1).filter(|s| *s != "cold" && *s != "strict").map(String::from).collect();
             cases.push(Case { name: b[0][5..].into(), setups, cold: b[2].contains(" cold"), strict: b[2].contains(" strict"), lines: spread(&b[3..], &given) });
         }
-        let must = std::fs::read_to_string(folder.join("ready.txt")).unwrap_or_default().lines().map(String::from).collect();
+        let must = std::fs::read_to_string(folder.join("ready.txt")).unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
         Ok(Shelf { cases, must })
+    }
+
+    pub fn trouble_with_ready(&self) -> Option<String> {
+        let unknown: Vec<&str> = self.must.iter().filter(|m| !self.cases.iter().any(|c| c.name == **m && !c.setups.is_empty())).map(String::as_str).collect();
+        if self.must.is_empty() { return Some("ready.txt names no case that must pass, so all of them passing would prove nothing".into()); }
+        (!unknown.is_empty()).then(|| format!("ready.txt names cases that do not exist: {}", unknown.join(", ")))
     }
 
     pub fn list(&self) -> String { self.cases.iter().map(|c| format!("{} [{}]{}\n", c.name, c.setups.join(" "), if self.must.contains(&c.name) { " must pass" } else { "" })).collect() }
@@ -602,6 +611,7 @@ impl Shelf {
 }
 
 pub struct Order<'a> {
+    pub examine: Option<&'static Examination>,
     pub build: &'a Build,
     pub shelf: &'a Shelf,
     pub wanted: Vec<String>,
@@ -632,7 +642,7 @@ fn learnt(blank: Known, order: &Order, flash: &[u8]) -> Result<Known, String> {
     p.listen("bass", 500, &[words("during bass tap U1 450")]);
     let base = p.recordings["bass"][0].part(80.0, 450.0).pitch().unwrap_or(32.7);
     let drums = p.recordings["drum"].clone();
-    Ok(Known { drums, base, ..blank })
+    Ok(Known { drums, base, examine: order.examine, ..blank })
 }
 
 fn evidence(p: &Player, folder: &Path, label: &str) -> Vec<PathBuf> {
@@ -672,7 +682,7 @@ pub fn run(order: &Order) -> Result<(bool, Value), String> {
     let runs = order.shelf.chosen(&order.wanted, order.share);
     if runs.is_empty() { return Err(format!("no case is named {}", order.wanted.join(", "))); }
     let shown = order.build.symbol("shown").ok_or_else(|| format!("{} has no \"shown\", the structure the cases read the screen from", order.build.name))?;
-    let blank = Known { shown, drums: vec![], base: 32.7 };
+    let blank = Known { shown, drums: vec![], base: 32.7, examine: None };
     std::fs::create_dir_all(&order.results).map_err(|e| format!("{}: {e}", order.results.display()))?;
     if order.between.is_some() { order.before_each()?; }
     let flash = Keyboard::on(&order.build.package, None, Setup::default())?.flash();
@@ -691,7 +701,7 @@ pub fn run(order: &Order) -> Result<(bool, Value), String> {
     let left_out = outcomes.iter().filter(|o| o.left_out.is_some()).count();
     if outcomes.len() < runs.len() { return Err(format!("only {} of {} cases were played", outcomes.len(), runs.len())); }
     let wrong = outcomes.iter().filter(|o| !o.problems.is_empty()).count();
-    let broken = outcomes.iter().filter(|o| !o.problems.is_empty() && order.shelf.must.contains(&o.name)).count();
+    let broken = outcomes.iter().filter(|o| (!o.problems.is_empty() || o.left_out.is_some()) && order.shelf.must.contains(&o.name)).count();
     if !order.quiet { println!("{} of {} played right, {left_out} left out; {broken} of those that must pass did not", outcomes.len() - wrong - left_out, outcomes.len()); }
     let all = outcomes.iter().map(|o| json!({
         "case": o.name, "setup": o.setup, "right": o.problems.is_empty() && o.left_out.is_none(), "left_out": o.left_out, "seconds": o.seconds,
@@ -699,7 +709,10 @@ pub fn run(order: &Order) -> Result<(bool, Value), String> {
         "evidence": o.seen, "again": again(order, o),
     })).collect::<Vec<_>>();
     let only_ready = order.wanted.iter().any(|w| w == "all" || w == "ready");
-    Ok((if only_ready { broken == 0 } else { wrong == 0 }, json!({"build": order.build.name, "played": outcomes.len(), "wrong": wrong, "must_but_wrong": broken, "cases": all})))
+    let trouble = order.shelf.trouble_with_ready().filter(|_| only_ready);
+    if let Some(why) = trouble.as_ref().filter(|_| !order.quiet) { println!("{why}"); }
+    let nothing_played = outcomes.len() == left_out;
+    Ok((if only_ready { broken == 0 && trouble.is_none() } else { wrong == 0 && !nothing_played }, json!({"trouble": trouble, "build": order.build.name, "played": outcomes.len(), "wrong": wrong, "must_but_wrong": broken, "cases": all})))
 }
 
 fn again(order: &Order, o: &Outcome) -> String { format!("{} run '{}[{}]'", order.again, o.name, o.setup) }

@@ -77,6 +77,13 @@ impl Player {
         Ok(())
     }
 
+    pub fn keep_usb(&mut self, k: &Keyboard) -> Result<Value, String> {
+        let u = &k.m.soc.usb;
+        let channels = u.audio_stream.as_ref().ok_or("the firmware offers no sound over USB")?.channels as u16;
+        self.keep("usb-audio.wav", wav::file(&u.audio, channels, u.audio_rate))?;
+        Ok(json!({"packets": u.audio_packets, "empty": u.audio_empty, "underruns": u.audio_underruns, "rate": u.audio_rate, "channels": channels, "empty_at_us": k.usb_empty_at}))
+    }
+
     fn end_take(&mut self, k: &Keyboard) -> Result<(), String> {
         let Some(take) = self.take.take() else { return Ok(()) };
         let sound = &k.m.soc.periph.audio[take.from..];

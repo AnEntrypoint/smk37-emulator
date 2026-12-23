@@ -2,6 +2,7 @@ use fm1_soc::reality::Reality;
 use fm1_soc::spiflash::FlashTimes;
 use serde_json::{json, Value};
 use smk37_live::builds::{self, Build};
+use smk37_live::examine::{Examination, Wishes};
 use smk37_live::keyboard::{flash_with_modules, Keyboard, Setup};
 use smk37_live::partner::{Partner, StandIn};
 use smk37_live::real_partner::RealPartner;
@@ -9,6 +10,7 @@ use smk37_live::session::Session;
 use smk37_live::{cases, chip, compare, delay, flash, load, meet, play, random, steps, time};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::OnceLock;
 
 const HELP: &str = "smk37 [firmware] <verb> [...]
 
@@ -25,13 +27,14 @@ firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; with
   cases                list them
   shot [steps]         a picture of screen and pads after the steps, or --at ms
   listen <steps>       play steps and record; again what play recorded
+      --usb-audio          also what a computer records over USB: usb-audio.wav, empty packets
   load                 time of every part of the sound, missed blocks
   link --mc420 a:p     link to an MC-420 and count the traffic, --seconds n
   probe                call it over Bluetooth from a stand-in and play
   fetch                get the newest build
   flash                every write to the flash in an ordinary session, and that the guarded sectors stay
       --against folder     install from and to V016, SMK-dee and Melodee (stock-016.fwsc, smk-dee.fwsc, melodee.fwsc there,
-                           fetched if missing; "shelf" takes the tool's own copies), power cuts on the way
+                           fetched if missing; the word shelf takes the tool's own copies), power cuts on the way
       --cuts n             places to cut the power in every installation, 7, or all for every state of the flash
   delay                from a key's second contact to sound at the output, --limit ms, 6
   time <image> <symbols> [function arguments...]    a flat image's functions on the cost model
@@ -41,16 +44,23 @@ firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; with
   compare <a> <b> [steps]  two packages with the same steps, two sounds, two pictures or two folders of them
       --within dB          the difference in sound may be this far below the first
 
+  --check              stop at whatever a real chip would not do: memory never written, writes outside an object or into code,
+                       stacks past their end; also races, lost and late interrupts, functions that ran; about twenty times slower
+      --go-on              list everything instead of stopping at the first
+  --faults seed        power cuts, radio loss, bounce, noise, slow and failing flash in the first --seconds n, 60
+
   --out folder  --json  --strict  --worn  --loss share  --flash file  --modules file  --erase-ms n
 exit code 0: right, 1: something is wrong, 2: it could not run";
 
 const VERBS: [&str; 15] = ["flash", "delay", "time", "compare", "play", "run", "cases", "shot", "listen", "load", "random", "link", "probe", "fetch", "help"];
-const TAKES_A_VALUE: [&str; 27] = ["--against", "--cuts", "--erase-ms", "--limit", "--script", "--listing", "--disassembly", "--read", "--floats", "--times", "--within", "--mc420", "--midi", "--seconds", "--share", "--players", "--at", "--out", "--loss", "--flash", "--modules", "--interval", "--cases", "--symbols", "--seed", "--runs", "--between"];
-const SWITCHES: [&str; 4] = ["--silent", "--json", "--strict", "--worn"];
-const SECTORS_LONG_IS_A_BLOCK: u64 = 5;
+const TAKES_A_VALUE: [&str; 28] = ["--faults", "--against", "--cuts", "--erase-ms", "--limit", "--script", "--listing", "--disassembly", "--read", "--floats", "--times", "--within", "--mc420", "--midi", "--seconds", "--share", "--players", "--at", "--out", "--loss", "--flash", "--modules", "--interval", "--cases", "--symbols", "--seed", "--runs", "--between"];
+const FAULTS_WITHIN_SECONDS: u64 = 60;
+const USB_RATE: u32 = 48_000;
+const SWITCHES: [&str; 7] = ["--check", "--go-on", "--usb-audio", "--silent", "--json", "--strict", "--worn"];
+const SECTOR_ERASES_A_BLOCK_TAKES: u64 = 5;
 const PLACES_OF_THE_CASES: [&str; 2] = ["instrument/cases", "/data/workspace/smk37-instrument/instrument/cases"];
 
-struct Asked { firmware: Option<String>, verb: String, rest: Vec<String>, options: Vec<(String, String)> }
+struct Asked { firmware: Option<String>, verb: String, rest: Vec<String>, options: Vec<(String, String)>, examination: OnceLock<&'static Examination> }
 
 impl Asked {
     fn read(arguments: Vec<String>) -> Result<Asked, String> {
@@ -65,7 +75,7 @@ impl Asked {
         let at = plain.iter().take(2).position(|p| VERBS.contains(&p.as_str())).ok_or(HELP)?;
         let rest = plain.split_off(at + 1);
         let verb = plain.pop().unwrap_or_default();
-        Ok(Asked { firmware: plain.pop(), verb, rest, options })
+        Ok(Asked { firmware: plain.pop(), verb, rest, options, examination: OnceLock::new() })
     }
     fn has(&self, name: &str) -> bool { self.options.iter().any(|o| o.0 == name) }
     fn value(&self, name: &str) -> Option<&str> { self.options.iter().rev().find(|o| o.0 == name).map(|o| o.1.as_str()) }
@@ -74,14 +84,16 @@ impl Asked {
         let mut build = Build::of(self.firmware.as_deref())?;
         if let Some(path) = self.value("--symbols") { build.symbols = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?; }
         eprintln!("{}", build.name);
+        let wishes = Wishes { checks: self.has("--check"), goes_on: self.has("--go-on"), faults: self.number("--faults")?, until_us: self.number::<u64>("--seconds")?.unwrap_or(FAULTS_WITHIN_SECONDS) * 1_000_000 };
+        if wishes.checks || wishes.faults.is_some() { self.examination.get_or_init(|| Box::leak(Box::new(Examination::of(&build, wishes)))); }
         Ok(build)
     }
     fn players(&self) -> Result<usize, String> { Ok(self.number("--players")?.unwrap_or_else(|| if std::env::var_os("CI").is_some() { std::thread::available_parallelism().map_or(2, |n| n.get()) } else { 4 })) }
     fn results(&self) -> PathBuf { self.value("--out").map(PathBuf::from).unwrap_or_else(|| builds::shelf().join("results")) }
     fn setup(&self, radio: bool) -> Result<Setup, String> {
         let worn = self.has("--worn");
-        let slow = self.number::<u32>("--erase-ms")?.map(|ms| FlashTimes { sector_us: ms as u64 * 1000, block_us: ms as u64 * SECTORS_LONG_IS_A_BLOCK * 1000, ..FlashTimes::TYPICAL });
-        Ok(Setup { strict: self.has("--strict"), reality: if worn { Reality::worn() } else { Reality::default() }, flash_times: slow.or(worn.then_some(FlashTimes::TYPICAL)), radio })
+        let slow = self.number::<u32>("--erase-ms")?.map(|ms| FlashTimes { sector_us: ms as u64 * 1000, block_us: ms as u64 * SECTOR_ERASES_A_BLOCK_TAKES * 1000, ..FlashTimes::TYPICAL });
+        Ok(Setup { strict: self.has("--strict"), reality: if worn { Reality::worn() } else { Reality::default() }, flash_times: slow.or(worn.then_some(FlashTimes::TYPICAL)), radio, examine: self.examination.get().copied() })
     }
     fn keyboard(&self, build: &Build, radio: bool) -> Result<Keyboard, String> { self.keyboard_as(build, self.setup(radio)?) }
     fn keyboard_as(&self, build: &Build, setup: Setup) -> Result<Keyboard, String> {
@@ -94,7 +106,7 @@ impl Asked {
         k.m.soc.radio.central.loss = self.number("--loss")?.unwrap_or(0.0);
         Ok(k)
     }
-    fn again(&self, build: &Build) -> String { format!("smk37 {}{}", build.asked_as, self.options.iter().filter(|o| matches!(o.0.as_str(), "--strict" | "--worn" | "--loss" | "--flash" | "--modules" | "--erase-ms")).map(|o| format!(" {} {}", o.0, o.1)).collect::<String>().trim_end()) }
+    fn again(&self, build: &Build) -> String { format!("smk37 {}{}", build.asked_as, self.options.iter().filter(|o| matches!(o.0.as_str(), "--strict" | "--worn" | "--loss" | "--flash" | "--modules" | "--erase-ms" | "--check" | "--faults") || (o.0 == "--seconds" && self.has("--faults"))).map(|o| format!(" {} {}", o.0, o.1)).collect::<String>().trim_end()) }
     fn repeated(&self, firmware: Option<&str>) -> String {
         let options = self.options.iter().filter(|o| o.0 != "--json").flat_map(|(name, value)| [name.as_str(), value.as_str()]).filter(|w| !w.is_empty());
         let words = ["smk37"].into_iter().chain(firmware).chain([self.verb.as_str()]).chain(self.rest.iter().map(String::as_str)).chain(options);
@@ -130,7 +142,7 @@ fn run_cases(asked: &Asked) -> Result<Answer, String> {
     let build = asked.build()?;
     let players = if way.is_some() { 1 } else { asked.players()? };
     let partners = || -> Box<dyn Partner> { match &way { Some(way) => Box::new(RealPartner::new(way.clone())), None => Box::new(StandIn::default()) } };
-    let order = cases::Order { again: asked.again(&build), build: &build, shelf: &shelf, wanted, share, players, results: asked.results(), partners: &partners, quiet: asked.has("--json"), between: asked.value("--between").map(String::from) };
+    let order = cases::Order { examine: asked.examination.get().copied(), again: asked.again(&build), build: &build, shelf: &shelf, wanted, share, players, results: asked.results(), partners: &partners, quiet: asked.has("--json"), between: asked.value("--between").map(String::from) };
     let (right, json) = cases::run(&order)?;
     Ok(Answer { right, text: String::new(), json })
 }
@@ -173,12 +185,15 @@ fn listen(asked: &Asked) -> Result<Answer, String> {
         steps.sort_by_key(|s| s.at_us);
     } else if steps.is_empty() { return Err("which steps? A file with a time in microseconds and an action in every line".into()); }
     let mut k = asked.keyboard(&build, false)?;
+    if asked.has("--usb-audio") { k.m.soc.usb.audio_record(USB_RATE); }
     let mut player = steps::Player::into(&asked.results());
     let end = player.play(&mut k, &steps);
+    let usb = if asked.has("--usb-audio") { player.keep_usb(&k)? } else { Value::Null };
     let heard: String = player.events.iter().map(|e| format!("{e}\n")).collect();
     let files: String = player.files.iter().map(|f| format!("{}\n", f.display())).collect();
     let text = format!("{heard}{files}{} missed blocks{}\n", player.starved, end.as_ref().err().map(|w| format!("\n{w}")).unwrap_or_default());
-    Ok(Answer { right: end.is_ok() && player.starved == 0, text, json: json!({"events": player.events, "files": player.files, "missed": player.starved, "halted": end.err(), "at_us": k.microseconds()}) })
+    let text = if usb.is_null() { text } else { format!("{text}usb {usb}\n") };
+    Ok(Answer { right: end.is_ok() && player.starved == 0, text, json: json!({"events": player.events, "files": player.files, "missed": player.starved, "halted": end.err(), "at_us": k.microseconds(), "usb_audio": usb}) })
 }
 
 fn time_of(asked: &Asked) -> Result<Answer, String> {
@@ -251,12 +266,24 @@ fn answer(asked: &Asked) -> Result<Answer, String> {
     }
 }
 
+fn caught(asked: &Asked) -> Result<Answer, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer(asked))).unwrap_or_else(|why| Err(smk37_live::reason(why)))
+}
+
+fn examined(asked: &Asked) -> Result<Answer, String> {
+    let done = caught(asked);
+    let Some(e) = asked.examination.get() else { return done };
+    if e.saw_nothing() { return Err(done.err().unwrap_or_else(|| format!("{} takes neither --check nor --faults", asked.verb))); }
+    let (right, text, json) = e.told();
+    let mut a = done.unwrap_or_else(|why| Answer { right: false, text: format!("{why}\n"), json: json!({"why": why}) });
+    if !a.json.is_object() { a.json = json!({"found": a.json}); }
+    a.json["examined"] = json;
+    Ok(Answer { right: a.right && right, text: a.text + &text, json: a.json })
+}
+
 fn main() -> ExitCode {
     std::panic::set_hook(Box::new(|_| {}));
-    let done = std::panic::catch_unwind(|| {
-        let asked = Asked::read(std::env::args().skip(1).collect())?;
-        answer(&asked).map(|a| (a, asked.has("--json")))
-    }).unwrap_or_else(|why| Err(smk37_live::reason(why)));
+    let done = Asked::read(std::env::args().skip(1).collect()).and_then(|asked| examined(&asked).map(|a| (a, asked.has("--json"))));
     match done {
         Ok((a, as_json)) => {
             if as_json { println!("{}", a.json); } else { print!("{}", a.text); }

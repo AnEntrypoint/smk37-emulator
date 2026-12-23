@@ -83,6 +83,7 @@ impl Kind {
 pub struct Finding {
     pub kind: Kind,
     pub at_us: u64,
+    pub last_us: u64,
     pub core: u8,
     pub pc: u32,
     pub address: u32,
@@ -268,9 +269,10 @@ impl Checker {
     fn microseconds(soc: &Soc) -> u64 { (soc.periph.cycles as u128 * 1_000_000 / soc.periph.hz as u128) as u64 }
 
     fn report(&mut self, soc: &Soc, kind: Kind, core: usize, pc: u32, address: u32, site: u32, text: String) {
-        if self.checks.accepted.iter().any(|(k, pcs)| *k == kind && pcs.contains(&pc)) { return; }
+        if self.checks.accepted.iter().any(|(k, place)| *k == kind && (place.contains(&pc) || place.contains(&address))) { return; }
         if let Some(&at) = self.known.get(&(kind, site)) {
             self.findings[at].times = self.findings[at].times.saturating_add(1);
+            self.findings[at].last_us = Self::microseconds(soc);
             return;
         }
         if self.findings.len() >= MOST_FINDINGS { return; }
@@ -283,7 +285,7 @@ impl Checker {
         );
         if stops && self.checks.stop && self.stop.is_none() { self.stop = Some(whole.clone()); }
         self.known.insert((kind, site), self.findings.len());
-        self.findings.push(Finding { kind, at_us, core: core as u8, pc, address, text: whole, stops, times: 1 });
+        self.findings.push(Finding { kind, at_us, last_us: at_us, core: core as u8, pc, address, text: whole, stops, times: 1 });
     }
 
     fn restart(&mut self, soc: &Soc) {

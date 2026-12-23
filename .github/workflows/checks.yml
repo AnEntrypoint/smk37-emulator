@@ -3,28 +3,25 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['crates/fm1-soc/src/check/**', 'crates/fm1-soc/src/faults.rs', 'crates/fm1-core/src/shadow.rs', 'crates/fm1-soc/examples/checked.rs', '.github/workflows/checks.yml']
+    paths: ['crates/fm1-soc/src/check/**', 'crates/fm1-soc/src/faults.rs', 'crates/fm1-core/src/shadow.rs', 'crates/smk37-live/src/examine.rs', '.github/workflows/checks.yml']
 concurrency: {group: checks, cancel-in-progress: true}
 permissions: {contents: read}
 jobs:
   released-firmware:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env: {GH_TOKEN: '${{ github.token }}', CARGO_TERM_COLOR: never}
+    env: {CARGO_TERM_COLOR: never}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - run: cargo test --release --locked -p fm1-core shadow
       - run: |
           cargo test --release --locked --no-fail-fast -p fm1-soc --lib -- check:: faults::
       - if: always()
-        run: cargo build --release --locked -p fm1-soc --example checked
-      - if: always()
         run: |
+          cargo build --release --locked -p smk37-live
           mkdir "$RUNNER_TEMP/package"
-          gh release download v1.7.0 -R hugelton/Felucca -p 'felucca-1.7.0.fwsc' -O "$RUNNER_TEMP/package/felucca.fwsc"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/package/melodee.fwsc" https://github.com/keremimo/melodee/releases/download/v2.0.0-beta.1/melodee-smk37-elite-2.0.0-beta.1.fwsc
-          timeout 1500 target/release/examples/checked "$RUNNER_TEMP/package/felucca.fwsc" 4000
       - if: always()
-        run: timeout 1500 target/release/examples/checked "$RUNNER_TEMP/package/melodee.fwsc" 6000
+        run: timeout 2400 target/release/smk37 "$RUNNER_TEMP/package/melodee.fwsc" listen crates/smk37-live/tests/chord.steps --check --go-on || test $? = 1
       - if: always()
-        run: timeout 1200 target/release/examples/checked "$RUNNER_TEMP/package/felucca.fwsc" 4000 7
+        run: timeout 600 target/release/smk37 "$RUNNER_TEMP/package/melodee.fwsc" random --seed 7 --seconds 20 --faults 7 || test $? = 1
