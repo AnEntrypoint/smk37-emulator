@@ -917,10 +917,11 @@ pub fn run_blocks(cpu: &mut Cpu, soc: &mut Soc, n: u32, pending_tick: &mut bool)
                         // whole one just skipped; core 1's runs after the ones before it were
                         // not made.
                         let over = done - n;
-                        let (full, rem) = (over / SLICE, over % SLICE);
-                        let (back, before) = if rem > 0 { (rem, full + 1) } else { (SLICE, full) };
+                        let slice = soc.slice;
+                        let (full, rem) = (over / slice, over % slice);
+                        let (back, before) = if rem > 0 { (rem, full + 1) } else { (slice, full) };
                         soc.loop_skip.passed = Some((soc.periph.cycles - back as u64, before, 0));
-                        n = (n + over.div_ceil(SLICE) * SLICE).min(n + beyond);
+                        n = (n + over.div_ceil(slice) * slice).min(n + beyond);
                         soc.loop_skip.beyond = 0;
                     }
                     continue; // (the next instruction's tick unpaid)
@@ -1187,7 +1188,7 @@ fn run_dual_from(
         done = if ran < k { (done + ran).div_ceil(SOLO_CHUNK).saturating_mul(SOLO_CHUNK).min(n) } else { n };
     }
     let Some(c1) = cpu1.as_mut() else { return Ok(done) };
-    soc.periph.room_cap = SLICE as u64;
+    soc.periph.room_cap = soc.slice as u64;
     soc.cpu1_running = true;
     while done < n {
         // a slice of cpu0, then cpu1 for the cycles it took. cpu0 stops short of the slice where
@@ -1196,7 +1197,7 @@ fn run_dual_from(
         // which are not run (the chip's cpu0 spins there, its interrupts disabled: the SDK's
         // critical sections); then cpu0 goes on with the rest of the slice. The slice's cycles
         // and instructions stay what they are, retries counted as instructions.
-        let mut k = (n - done).min(SLICE);
+        let mut k = (n - done).min(soc.slice);
         while k > 0 {
             let c0 = soc.periph.cycles;
             let ran = if soc.core_paused(0) && !soc.reset_due() {
@@ -1214,7 +1215,7 @@ fn run_dual_from(
                 // nothing, so the next waits, twice as long each time.
                 let beyond = n - done - k;
                 let ls = &soc.loop_skip;
-                let look = beyond > 0 && k == SLICE && ls.cut && ls.enabled && ls.credit > 0 && c0 >= ls.next_try && c0 >= ls.c1_next
+                let look = beyond > 0 && k == soc.slice && ls.cut && ls.enabled && ls.credit > 0 && c0 >= ls.next_try && c0 >= ls.c1_next
                     && !soc.periph.any_pending() && soc.periph.next_due >= c0 + PROBE_MIN as u64;
                 if look {
                     core1_quiet(c1, soc, beyond);

@@ -371,6 +371,12 @@ fn turns_are_as_long_as_asked_and_uneven_ones_repeat_with_their_seed() {
 }
 
 #[test]
+fn checks_that_begin_late_take_all_memory_as_written() {
+    let use_it = [set(0, DATA), load(1, 0), load(2, 1)];
+    assert!(!kinds_of(&use_it, Checks { all_written: true, ..Checks::default() }).contains(&Kind::UndefinedAddress));
+}
+
+#[test]
 fn power_lost_makes_all_of_ram_undefined_again() {
     let mut m = simple(&[set(0, DATA), set(1, DATA), store(0, 1)]);
     m.check(Checks::default());

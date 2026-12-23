@@ -69,6 +69,7 @@ pub struct Setup {
     pub examine: Option<&'static Examination>,
     pub chip: Option<[u8; 3]>,
     pub bootloader: Option<&'static [u8]>,
+    pub turn: Option<u32>,
 }
 
 pub struct Handover { pub image: Vec<u8>, pub kept: Vec<u8>, pub stream_end: u32 }
@@ -93,17 +94,18 @@ pub struct Keyboard {
     flash_was: Vec<u8>,
     examine: Option<&'static Examination>,
     examined_package: bool,
+    checks_from_us: Option<u64>,
     starts_through_the_bootloader: Option<u32>,
 }
 
 impl Drop for Keyboard {
-    fn drop(&mut self) { if let Some(e) = self.examine { e.end(&mut self.m, self.examined_package); } }
+    fn drop(&mut self) { if let Some(e) = self.examine { e.end(&mut self.m, self.examined_package && self.starts_through_the_bootloader.is_none()); } }
 }
 
 impl Keyboard {
     fn around(m: Machine) -> Keyboard {
         let (flash_operations, flash_was, flash_seen) = (m.soc.flash.ops, m.soc.flash.mem.clone(), m.soc.flash.revision);
-        Keyboard { m, heard: vec![], jack_heard: vec![], radio_heard: vec![], writes: vec![], touched: BTreeSet::new(), usb_empty_at: vec![], sound_from: 0, guarded: vec![], flash_seen, flash_operations, flash_was, examine: None, examined_package: false, starts_through_the_bootloader: None }
+        Keyboard { m, heard: vec![], jack_heard: vec![], radio_heard: vec![], writes: vec![], touched: BTreeSet::new(), usb_empty_at: vec![], sound_from: 0, guarded: vec![], flash_seen, flash_operations, flash_was, examine: None, examined_package: false, checks_from_us: None, starts_through_the_bootloader: None }
     }
 
     pub fn on(package: &[u8], flash: Option<&[u8]>, setup: Setup) -> Result<Keyboard, String> {
@@ -114,12 +116,21 @@ impl Keyboard {
         m.soc.make_real(setup.reality, setup.flash_times);
         if !setup.battery { m.soc.usb_plug(); }
         if setup.radio { m.soc.radio_on(); }
-        if let Some(e) = setup.examine { e.begin(&mut m, package); }
+        if let Some(turn) = setup.turn { m.soc.slice = turn.max(1); }
+        if let Some(e) = setup.examine { e.injure(&mut m); }
         let mut k = Keyboard::around(m);
         k.examine = setup.examine;
-        k.examined_package = setup.bootloader.is_none() && setup.examine.is_some_and(|e| e.is_of(package));
+        k.examined_package = setup.examine.is_some_and(|e| e.is_of(package));
+        k.checks_from_us = setup.examine.and_then(Examination::checks_from_us);
+        k.begin_checks();
         k.starts_through_the_bootloader = setup.bootloader.map(|_| 0);
         Ok(k)
+    }
+
+    fn begin_checks(&mut self) {
+        let Some(e) = self.examine.filter(|_| self.checks_from_us.is_some_and(|from| self.microseconds() >= from)) else { return };
+        self.checks_from_us = None;
+        e.begin(&mut self.m, self.examined_package);
     }
 
     pub fn hand_over(&mut self, image: Vec<u8>, stream_end: u32) -> Handover {
@@ -158,6 +169,7 @@ impl Keyboard {
     pub fn run_until(&mut self, until_us: u64) -> Result<(), String> {
         while self.microseconds() < until_us {
             right_of_way::give();
+            self.begin_checks();
             self.m.run(INSTRUCTIONS_A_LOOK).map_err(|why| format!("the keyboard halted at {} us: {why}", self.microseconds()))?;
             self.leave_the_rom()?;
             self.collect();

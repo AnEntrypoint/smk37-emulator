@@ -117,6 +117,7 @@ pub struct Checks {
     pub stop: bool,
     pub turn: u32,
     pub uneven: Option<u64>,
+    pub all_written: bool,
 }
 
 impl Default for Checks {
@@ -137,6 +138,7 @@ impl Default for Checks {
             stop: true,
             turn: INSTRUCTIONS_A_TURN,
             uneven: None,
+            all_written: false,
         }
     }
 }
@@ -237,7 +239,7 @@ impl Checker {
     fn new(checks: Checks, soc: &Soc, both_run: bool) -> Checker {
         let space = Space::of(soc);
         let mut undefined = Undefined::new(space);
-        known_bytes(soc, space, &mut undefined);
+        if checks.all_written { undefined.bits.fill(0); } else { known_bytes(soc, space, &mut undefined); }
         let mut races = Races::new(space);
         if both_run { races.second_core_starts(); }
         let mut checker = Checker {

@@ -154,7 +154,7 @@ fn played(build: &Build, folder: &Path, order: &Order) -> Result<Played, String>
 
 fn times(builds: &[Build]) -> Result<(String, Value), String> {
     if let Some(without) = builds.iter().find(|b| b.symbol("instrument_cost").is_none()) { return Ok((format!("time: {} does not count its time, so it is not compared\n", without.name), Value::Null)); }
-    let all = builds.iter().map(|build| load::measure(build, None)).collect::<Result<Vec<_>, _>>()?;
+    let all = builds.iter().map(|build| load::measure(build, crate::keyboard::Setup::default(), &[])).collect::<Result<Vec<_>, _>>()?;
     let mut text = String::new();
     for (a, b) in all[0].iter().zip(&all[1]) {
         let us = |set: &Value, what: &str| set["parts"]["whole"][what].as_f64().unwrap_or(0.0);

@@ -166,11 +166,13 @@ fn one(build: &Build, set: &Set, setup: Setup) -> Result<Value, String> {
     Ok(json!({"set": set.name, "blocks": blocks, "missed": k.starved() - starved, "late": late.map(|at| k.word(at) - late_before.unwrap_or(0)), "loudest": k.loudest(), "parts": parts, "whole_us": (blocks > 0).then(|| parts_whole), "core_0_us": (blocks > 0).then_some(longest.near), "core_1_us": longest.far, "core_1_is": if costs.count == PARTS.len() { "measured" } else { "worked out" }}))
 }
 
-pub fn measure(build: &Build, bootloader: Option<&'static [u8]>) -> Result<Vec<Value>, String> {
-    let setup = Setup { bootloader, ..Setup::strict(true) };
+pub fn measure(build: &Build, setup: Setup, names: &[String]) -> Result<Vec<Value>, String> {
+    let setup = Setup { strict: true, ..setup };
+    let chosen: Vec<&Set> = SETS.iter().filter(|set| names.is_empty() || names.iter().any(|n| set.name.contains(n.as_str()))).collect();
+    if chosen.is_empty() { return Err(format!("no set is called so; there are:\n{}", SETS.iter().map(|set| set.name).collect::<Vec<_>>().join("\n"))); }
     std::thread::scope(|s| {
-        SETS.chunks(AT_ONCE).flat_map(|some| {
-            let all: Vec<_> = some.iter().map(|set| s.spawn(move || one(build, set, setup))).collect();
+        chosen.chunks(AT_ONCE).flat_map(|some| {
+            let all: Vec<_> = some.iter().map(|&set| s.spawn(move || one(build, set, setup))).collect();
             all.into_iter().map(|t| t.join().unwrap_or_else(|why| Err(crate::reason(why)))).collect::<Vec<_>>()
         }).collect()
     })

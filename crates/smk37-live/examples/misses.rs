@@ -20,7 +20,7 @@ fn main() {
     let end = steps.last().unwrap().at_us;
     while k.microseconds() < end {
         while next < steps.len() && steps[next].at_us <= k.microseconds() {
-            if matches!(steps[next].words[0].as_str(), "key" | "button" | "analog" | "knob" | "cable" | "velocity") { player.step(&mut k, &steps[next]).unwrap(); }
+            if matches!(steps[next].words[0].as_str(), "key" | "button" | "analog" | "knob" | "cable" | "velocity" | "midi") { player.step(&mut k, &steps[next]).unwrap(); }
             next += 1;
         }
         k.m.run(SLICE_CYCLES).unwrap();

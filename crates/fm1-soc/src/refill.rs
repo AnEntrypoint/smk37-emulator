@@ -10,7 +10,8 @@
 /// if a firmware that plays clean at 240 MHz counts starved halves.
 const ALTERNATING: u32 = 11;
 /// Those halves in `Refill::sounding`, sounding, flat, sounding... the newest sounding.
-const PATTERN: u32 = 0x5555_5555 & ((1 << ALTERNATING) - 1);
+const PATTERN: u32 = 0x5555_5555 & WINDOW;
+const WINDOW: u32 = (1 << ALTERNATING) - 1;
 /// A half is flat within this peak-to-peak on each channel, four steps of the 16-bit output: a
 /// fading tail can repeat exactly or flicker in its last bits.
 const FLAT: i64 = 4 << 8;
@@ -23,6 +24,7 @@ pub struct Refill {
     older: usize,
     /// the halves so far, the newest in bit 0: 1 sounding, 0 flat
     sounding: u32,
+    cleared: u32,
     seen: u32,
     /// halves the firmware did not refill in time
     pub starved: u64,
@@ -33,8 +35,9 @@ pub struct Refill {
 impl Refill {
     /// A half the DMA took to play: its address and its words.
     pub fn half(&mut self, adr: u32, words: &[u32]) {
-        let flat = is_flat(words);
+        let flat = is_flat(words, FLAT);
         self.sounding = self.sounding << 1 | !flat as u32;
+        self.cleared = self.cleared << 1 | is_flat(words, 0) as u32;
         self.seen = (self.seen + 1).min(ALTERNATING);
         let i = match self.last.iter().position(|(a, played)| *a == adr && !played.is_empty()) {
             Some(i) => i,
@@ -47,7 +50,7 @@ impl Refill {
         };
         let played = &mut self.last[i].1;
         if !flat && played == words
-            || self.seen == ALTERNATING && self.sounding & ((1 << ALTERNATING) - 1) == PATTERN
+            || self.seen == ALTERNATING && self.sounding & WINDOW == PATTERN && self.cleared & WINDOW == !PATTERN & WINDOW
         {
             self.starved += 1;
         }
@@ -63,10 +66,10 @@ impl Refill {
 }
 
 /// The words alternate left and right.
-fn is_flat(words: &[u32]) -> bool {
+fn is_flat(words: &[u32], within: i64) -> bool {
     (0..2).all(|ch| {
         let channel = words.iter().skip(ch).step_by(2).map(|&w| w as i32 as i64);
-        channel.clone().max().unwrap_or(0) - channel.min().unwrap_or(0) <= FLAT
+        channel.clone().max().unwrap_or(0) - channel.min().unwrap_or(0) <= within
     })
 }
 
@@ -123,6 +126,16 @@ mod tests {
         let tail: Vec<u32> = (0..256).map(|i| if i % 4 < 2 { 0 } else { -256i32 as u32 }).collect();
         for n in 0..30 {
             r.half(0x1000 + 1024 * (n % 2), &if n % 2 == 0 { tail.clone() } else { vec![0; 256] });
+        }
+        assert_eq!(r.starved, 0);
+    }
+
+    #[test]
+    fn a_low_note_fading_through_the_last_steps_is_not_counted() {
+        let mut r = Refill::default();
+        for n in 0..40u32 {
+            let span = if n % 2 == 0 { 6 } else { 2 };
+            r.half(0x1000 + 1024 * (n % 2), &(0..256).map(|i| (i / 2 * span / 127 + n) << 8).collect::<Vec<u32>>());
         }
         assert_eq!(r.starved, 0);
     }

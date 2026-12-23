@@ -19,7 +19,7 @@ const PIECES: [&str; 3] = ["twice", "never", "unread"];
 const COUNTED_PIECES: &str = "jobs_count";
 const BYTES_A_WORD: u32 = 4;
 
-pub struct Wishes { pub checks: bool, pub goes_on: bool, pub faults: Option<u64>, pub until_us: u64, pub turn: Option<u32>, pub uneven: Option<u64> }
+pub struct Wishes { pub checks: bool, pub goes_on: bool, pub faults: Option<u64>, pub until_us: u64, pub turn: Option<u32>, pub uneven: Option<u64>, pub from_us: u64 }
 
 pub struct Examination { wishes: Wishes, package: Vec<u8>, symbols: Vec<Symbol>, stack_limits: Vec<StackLimit>, pieces: Vec<(&'static str, u32)>, seen: Mutex<Seen> }
 
@@ -56,14 +56,17 @@ impl Examination {
 
     pub fn is_of(&self, package: &[u8]) -> bool { package == self.package }
 
-    pub fn begin(&self, m: &mut Machine, package: &[u8]) {
+    pub fn checks_from_us(&self) -> Option<u64> { self.wishes.checks.then_some(self.wishes.from_us) }
+
+    pub fn injure(&self, m: &mut Machine) {
         if let Some(seed) = self.wishes.faults { Faults::from_seed(seed, &FaultKind::ALL, FIRST_FAULT_US..self.wishes.until_us.max(FIRST_FAULT_US + 1)).apply(m); }
-        if !self.wishes.checks { return; }
-        let ours = self.is_of(package);
+    }
+
+    pub fn begin(&self, m: &mut Machine, ours: bool) {
         let evenly = Checks::default().turn;
         let filled = self.symbols.iter().filter(|s| ours && ONE_LOOP_FILLS_NEIGHBOURS.contains(&s.name.as_str()));
         let accepted = filled.map(|s| (Kind::WroteOutside, s.address..s.address + s.size)).collect();
-        m.check(Checks { late_us: ONE_BLOCK_OF_32_FRAMES_US, stop: !self.wishes.goes_on, accepted, symbols: if ours { self.symbols.clone() } else { vec![] }, stack_limits: if ours { self.stack_limits.clone() } else { vec![] }, turn: self.wishes.turn.unwrap_or(evenly), uneven: self.wishes.uneven, ..Checks::default() });
+        m.check(Checks { late_us: ONE_BLOCK_OF_32_FRAMES_US, stop: !self.wishes.goes_on, accepted, symbols: if ours { self.symbols.clone() } else { vec![] }, stack_limits: if ours { self.stack_limits.clone() } else { vec![] }, turn: self.wishes.turn.unwrap_or(evenly), uneven: self.wishes.uneven, all_written: self.wishes.from_us > 0, ..Checks::default() });
     }
 
     pub fn end(&self, m: &mut Machine, ours: bool) {
@@ -145,7 +148,7 @@ mod tests {
 
     fn examination() -> Examination {
         let build = Build { name: String::new(), package: vec![], symbols: LISTING.into(), folder: Default::default(), asked_as: String::new() };
-        Examination::of(&build, Wishes { checks: true, goes_on: false, faults: None, until_us: 0, turn: None, uneven: None })
+        Examination::of(&build, Wishes { checks: true, goes_on: false, faults: None, until_us: 0, turn: None, uneven: None, from_us: 0 })
     }
 
     #[test]
@@ -161,11 +164,11 @@ mod tests {
         let build = Build { name: String::new(), package: vec![], symbols: format!("{LISTING}01c08050 g     O .bss\t0000000c jobs_count\n"), folder: Default::default(), asked_as: String::new() };
         let mut m = Machine::from_image([0u8; 64].to_vec(), fm1_soc::XIP_BASE, &Default::default());
         for (word, right) in [(None, true), (Some(0), false), (Some(1), false), (Some(2), false)] {
-            let e = Examination::of(&build, Wishes { checks: true, goes_on: false, faults: None, until_us: 0, turn: None, uneven: None });
+            let e = Examination::of(&build, Wishes { checks: true, goes_on: false, faults: None, until_us: 0, turn: None, uneven: None, from_us: 0 });
             for i in 0..3 { fm1_core::Bus::write32(&mut m.soc, 0x01c0_8050 + 4 * i, (Some(i) == word) as u32); }
             e.end(&mut m, true);
             assert_eq!(e.told().0, right);
-            let of_another = Examination::of(&build, Wishes { checks: true, goes_on: false, faults: None, until_us: 0, turn: None, uneven: None });
+            let of_another = Examination::of(&build, Wishes { checks: true, goes_on: false, faults: None, until_us: 0, turn: None, uneven: None, from_us: 0 });
             of_another.end(&mut m, false);
             assert!(of_another.told().0);
         }
@@ -183,7 +186,7 @@ mod tests {
     fn what_a_real_chip_would_not_do_is_wrong() {
         let mut m = Machine::from_image([0xf7, 0x9f].repeat(1 << 16), fm1_soc::XIP_BASE, &Default::default());
         let e = examination();
-        e.begin(&mut m, &[]);
+        e.begin(&mut m, true);
         m.cpu.pc = 0x10;
         assert!(m.run(100).is_err());
         e.end(&mut m, true);
