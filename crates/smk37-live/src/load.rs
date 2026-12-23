@@ -1,5 +1,6 @@
 use crate::builds::Build;
-use crate::keyboard::{Keyboard, Setup};
+use crate::keyboard::{Keyboard, Setup, FADER_BANK, FX, PATCH};
+use fm1_soc::Action;
 use serde_json::{json, Value};
 
 const PARTS: [&str; 11] = ["lead", "stab", "pad", "bass", "drums", "waiting", "mix", "whole", "hands", "effects", "far"];
@@ -14,13 +15,23 @@ const USUAL: [&[u8]; 5] = [&[36], &[], &[60, 63, 67], &[], &[36, 42, 46]];
 const CHANGED_CONTROLS: [u8; 4] = [91, 93, 71, 75];
 const TIMER_TICKS_A_MICROSECOND: f64 = 24.0;
 const BEATS: usize = 16;
+const BEATS_BEFORE_THE_NEW_KIT: usize = 4;
+const SOUNDS: usize = 4;
+const DRUM_KEYS: u8 = 12;
+const TURNED_UP: i32 = 40;
+const FILTER_KNOB: u8 = 3;
+const RESONANCE_KNOB: u8 = 4;
+const PHASER_KNOB: u8 = 4;
+const KIT_KNOB: u8 = 7;
 
-struct Set { name: &'static str, notes: [&'static [u8]; 5], drums: usize, shift_ms: u64 }
-const SETS: [Set; 4] = [
-    Set { name: "usual playing", notes: USUAL, drums: 3, shift_ms: 0 },
-    Set { name: "everything, 4 drums", notes: FULL, drums: 4, shift_ms: 0 },
-    Set { name: "everything, 12 drums", notes: FULL, drums: 12, shift_ms: 0 },
-    Set { name: "everything, 12 drums, 3 ms later", notes: FULL, drums: 12, shift_ms: 3 },
+struct Set { name: &'static str, notes: [&'static [u8]; 5], drums: usize, shift_ms: u64, turned_up: bool, new_kit: bool }
+const SETS: [Set; 6] = [
+    Set { name: "usual playing", notes: USUAL, drums: 3, shift_ms: 0, turned_up: false, new_kit: false },
+    Set { name: "everything, 4 drums", notes: FULL, drums: 4, shift_ms: 0, turned_up: false, new_kit: false },
+    Set { name: "everything, 12 drums", notes: FULL, drums: 12, shift_ms: 0, turned_up: false, new_kit: false },
+    Set { name: "everything, 12 drums, 3 ms later", notes: FULL, drums: 12, shift_ms: 3, turned_up: false, new_kit: false },
+    Set { name: "everything, 12 drums, filter and phaser turned up on every track", notes: FULL, drums: 12, shift_ms: 0, turned_up: true, new_kit: false },
+    Set { name: "the same from a change of kit on", notes: FULL, drums: 12, shift_ms: 0, turned_up: true, new_kit: true },
 ];
 
 struct Costs { at: u32, count: usize }
@@ -71,6 +82,39 @@ impl Longest {
     }
 }
 
+fn tap(k: &mut Keyboard, button: u8) { k.button(button, true); k.wait(60); k.button(button, false); k.wait(60); }
+fn turn(k: &mut Keyboard, knob: u8, clicks: i32) { for _ in 0..clicks.abs() { k.act(Action::Enc { enc: knob, clicks: clicks.signum() }); k.wait(8); } }
+
+fn turn_up_every_track(k: &mut Keyboard) {
+    for _ in 0..SOUNDS {
+        turn(k, FILTER_KNOB, -TURNED_UP);
+        turn(k, RESONANCE_KNOB, TURNED_UP);
+        k.button(FX, true);
+        k.wait(60);
+        turn(k, PHASER_KNOB, TURNED_UP);
+        k.button(FX, false);
+        k.wait(60);
+        tap(k, PATCH);
+    }
+    k.button(FADER_BANK, true);
+    k.wait(400);
+    for drum in 0..DRUM_KEYS {
+        k.key(drum, true);
+        k.wait(40);
+        k.key(drum, false);
+        turn(k, FILTER_KNOB, -TURNED_UP);
+    }
+    k.button(FADER_BANK, false);
+    k.wait(700);
+}
+
+fn change_the_kit(k: &mut Keyboard) {
+    k.button(PATCH, true);
+    k.wait(60);
+    turn(k, KIT_KNOB, 1);
+    k.button(PATCH, false);
+}
+
 fn one(build: &Build, set: &Set, setup: Setup) -> Result<Value, String> {
     let costs = Costs::of(build)?;
     let late = build.symbol("smk_sound").map(|at| at + 4);
@@ -78,11 +122,19 @@ fn one(build: &Build, set: &Set, setup: Setup) -> Result<Value, String> {
     k.wait(2500 + set.shift_ms);
     for channel in 0..5u8 { for control in CHANGED_CONTROLS { k.send(&[0xB0 | channel, control, 90]); } }
     k.wait(200);
+    if set.turned_up { turn_up_every_track(&mut k); }
     costs.clear(&mut k);
     let mut longest = Longest { sums: vec![0; costs.count], ..Longest::default() };
-    let (starved, late_before) = (k.starved(), late.map(|at| k.word(at)));
+    let (mut starved, mut late_before) = (k.starved(), late.map(|at| k.word(at)));
     k.forget();
-    for beat in 0..BEATS {
+    let before = if set.new_kit { BEATS_BEFORE_THE_NEW_KIT } else { 0 };
+    for beat in 0..before + BEATS {
+        if set.new_kit && beat == before {
+            costs.clear(&mut k);
+            longest = Longest { sums: vec![0; costs.count], ..Longest::default() };
+            (starved, late_before) = (k.starved(), late.map(|at| k.word(at)));
+            change_the_kit(&mut k);
+        }
         for (part, notes) in set.notes.iter().enumerate() {
             for &note in if part == 4 { &notes[..set.drums.min(notes.len())] } else { notes } {
                 if part < 4 { k.send(&[0x80 | part as u8, note, 0]); }

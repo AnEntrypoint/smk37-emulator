@@ -17,6 +17,7 @@ const LINE: u32 = 32;
 const DIAL: u32 = 26;
 const START: u64 = 2000;
 const KNOBS: usize = 8;
+const SHOWN_WITHIN_MS: u64 = 150;
 const LIGHT_SEEN_MS: u64 = 60;
 const LIGHT_SETTLES_MS: u64 = 40;
 const LIGHT_LOOK_MS: u64 = 10;
@@ -54,6 +55,7 @@ struct Player<'a> {
     dials: Vec<(u64, [i32; 12])>,
     lights: Vec<Light>,
     acted: u64,
+    moved: u64,
     problems: Vec<Problem>,
 }
 
@@ -109,7 +111,7 @@ fn dial_index(name: &str) -> usize { name[1..].parse::<usize>().unwrap() - 1 + i
 impl<'a> Player<'a> {
     fn new(known: &'a Known, package: &'a [u8], flash: &[u8], strict: bool, partners: &'a (dyn Fn() -> Box<dyn Partner> + Sync)) -> Result<Player<'a>, String> {
         Ok(Player { k: Keyboard::on(package, Some(flash), Setup { strict, radio: partners().by_radio(), examine: known.examine, battery: known.battery, bootloader: known.bootloader, ..Default::default() })?, known, package, strict, jack: vec![], starts: vec![], began: HashMap::new(), partner: partners(), heard: vec![],
-            looks: vec![], recordings: HashMap::new(), pressed: HashMap::new(), presses: 0, watched: HashMap::new(), late: 0, dials: vec![], lights: vec![], acted: 0, problems: vec![] })
+            looks: vec![], recordings: HashMap::new(), pressed: HashMap::new(), presses: 0, watched: HashMap::new(), late: 0, dials: vec![], lights: vec![], acted: 0, moved: 0, problems: vec![] })
     }
     fn now(&self) -> u64 { self.k.microseconds() / 1000 }
     fn wrong(&mut self, line: &str, why: String) { let at = self.now(); self.problems.push(Problem { at, text: format!("{line}: {why}") }); }
@@ -154,6 +156,7 @@ impl<'a> Player<'a> {
     }
     fn touch(&mut self, what: &str, down: bool, strength: f32) {
         self.acted = self.now();
+        self.moved = self.acted;
         self.presses += (down && !what.starts_with(['L', 'U']) || down && what == "UNDO") as usize;
         if let Some((_, id)) = BUTTONS.iter().find(|b| b.0 == what) {
             self.k.act(Action::Key { id: smk::BTN0 + id, down });
@@ -195,9 +198,17 @@ impl<'a> Player<'a> {
         let heard = Sound::after(before, heard);
         self.recordings.entry(name.into()).or_default().push(heard);
     }
+    fn once_shown(&mut self, right: impl Fn(&mut Self) -> bool) -> bool {
+        loop {
+            if right(self) { return true; }
+            if self.now() >= self.moved + SHOWN_WITHIN_MS { return false; }
+            self.pass(10);
+        }
+    }
     fn turn(&mut self, knob: usize, clicks: i32, over: u64) {
         for _ in 0..clicks.unsigned_abs() {
             self.k.act(Action::Enc { enc: knob as u8, clicks: clicks.signum() });
+            self.moved = self.now();
             self.pass((over / clicks.unsigned_abs() as u64).max(8));
         }
     }
@@ -395,15 +406,15 @@ impl<'a> Player<'a> {
         let i = dial_index(&w[1]);
         let plain = |s: &str| s.trim_matches('"').to_string();
         match w[2].as_str() {
-            "named" => { let name = self.dial_name(i); self.check(line, name == plain(&w[3]), format!("it says {name}")); }
-            "shows" => { let text = self.dial_text(i); self.check(line, text == plain(&w[3]), format!("it says {text}")); }
+            "named" => { let right = self.once_shown(|p| p.dial_name(i) == plain(&w[3])); let name = self.dial_name(i); self.check(line, right, format!("it says {name}")); }
+            "shows" => { let right = self.once_shown(|p| p.dial_text(i) == plain(&w[3])); let text = self.dial_text(i); self.check(line, right, format!("it says {text}")); }
             "is" if w[3] == "still" || w[3] == "moving" => {
                 let now = self.now();
                 let seen: Vec<i32> = self.dials.iter().filter(|d| d.0 + 2000 > now).map(|d| d.1[i]).collect();
                 let moved = seen.iter().max().unwrap_or(&0) - seen.iter().min().unwrap_or(&0);
                 self.check(line, (moved > 20) == (w[3] == "moving"), format!("moved {} in the last 2 s", moved as f32 / 10.0));
             }
-            "is" => { let v = self.dial_value(i) as f32 / 10.0; self.check(line, (v - number(&w[3])).abs() <= 1.05, format!("it is {v}")); }
+            "is" => { let right = self.once_shown(|p| (p.dial_value(i) as f32 / 10.0 - number(&w[3])).abs() <= 1.05); let v = self.dial_value(i) as f32 / 10.0; self.check(line, right, format!("it is {v}")); }
             _ => {
                 self.turn(i, -160, 160 * 8);
                 self.pass(200);
@@ -547,7 +558,7 @@ impl<'a> Player<'a> {
                 }
                 "watch" => self.watch(&line, &w),
                 "light" => { let now = self.now(); self.lights.push(Light { line, at: now, until: None, acted: self.acted }); waiting += 1; }
-                "screen" => { let screen = self.screen(); let there = screen.contains(w[2].trim_matches('"')); self.check(&line, there == (w[1] == "has"), format!("it says {screen:?}")); }
+                "screen" => { let right = self.once_shown(|p| p.screen().contains(w[2].trim_matches('"')) == (w[1] == "has")); let screen = self.screen(); self.check(&line, right, format!("it says {screen:?}")); }
                 "knob" => self.knob(&line, &w),
                 "writes" => {
                     let done = &self.k.writes[writes.min(self.k.writes.len())..];

@@ -190,8 +190,10 @@ impl Sound {
 
 pub fn every(found: &[f32], count: usize, gap: f32) -> bool {
     if found.len() < count || found.len() > count + 1 { return false; }
-    let first = found[0];
-    first < gap + 10.0 && found.iter().enumerate().all(|(i, at)| (at - first - gap * i as f32).abs() <= 10.0)
+    let began_before = found[0] == 0.0 && found.len() > 1;
+    let first = if began_before { found[1] - gap } else { found[0] };
+    let within = |i: usize| if i == 0 && began_before { 20.0 } else { 10.0 };
+    first < gap + 10.0 && found.iter().enumerate().all(|(i, at)| (at - first - gap * i as f32).abs() <= within(i))
 }
 
 pub fn at_places(found: &[f32], places: &[f32]) -> bool { places.iter().all(|p| found.iter().any(|f| (f - p).abs() <= 12.0)) }
@@ -256,6 +258,13 @@ mod tests {
         assert!(every(&s.onsets_like(&hat(77)), 8, 250.0), "{:?}", s.onsets_like(&hat(77)));
         add(&mut s, 0.0, &saw(65.4, 2000.0, 0.05, 6));
         assert!(every(&s.onsets_like(&kick()), 4, 500.0), "{:?}", s.onsets_like(&kick()));
+    }
+
+    #[test]
+    fn a_hit_cut_by_the_start_does_not_move_the_others() {
+        assert!(every(&[0.0, 508.0, 1011.0, 1510.0], 4, 500.0));
+        assert!(!every(&[0.0, 525.0, 1025.0, 1525.0], 4, 500.0));
+        assert!(!every(&[0.0, 508.0, 1030.0, 1510.0], 4, 500.0));
     }
 
     #[test]
