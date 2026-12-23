@@ -6,14 +6,14 @@ Sure: high = seen on a unit or in several firmwares; middle = one source or a dr
 | Part | What it does now | Evidence | Sure | What remains |
 | --- | --- | --- | --- | --- |
 | Processor timing, flash cache (general) | `strict`: measured cost per instruction, cache misses; 25 to 60 times slower than real time | upstream's measurements on an FM-1 | middle | a measurement on an Elite |
-| Both cores, interrupts, watchdog (general) | upstream's | upstream's tests with released firmwares | middle | a reset through PWR_CON does not restart the core |
+| Both cores, interrupts, watchdog (general) | upstream's | upstream's tests with released firmwares; a reset through PWR_CON: `fm1_sys.h` (bit 4, cause in 0x100C0 bit 5) | middle | which registers a PWR_CON reset leaves alone: here it does all that PR_PWR's does |
 | Audio clock and DMA (general) | 44,117.65 Hz, late halves counted | upstream | high | |
 | Key matrix | columns and rows as wired; `--worn`: 0.9 ms bounce, contacts opening one after the other | codes: factory firmware and a unit. Bounce: the drivers' own waits | codes high, bounce low | a recording of a real key |
 | Ghosting | possible (`diodes: false`), off | three-key combinations in the factory manual work, so there seem to be diodes | middle | three keys held on a unit |
-| Encoders | 4 ms for each contact state | upstream | low | speeds of a real hand, bounce |
+| Encoders | 4 ms for each contact state, 62 detents a second; `--worn`: 0.9 ms bounce on the contact that moves | upstream; the bounce is the keys' | low | a recording of a real encoder |
 | Faders, wheels, pads | `--worn`: 3 counts of noise, end points 7 and 1014, a hard pad hit pulls the faders by up to 12 | rest values from a unit; an Elite port reported the pull, its size is a guess | low | readings from a unit |
 | Converter noise (general) | same switch on the FM-1 | as above | low | |
-| Pad colours | WS2812 frames decoded | a unit | high | |
+| Pad colours | WS2812 frames decoded; not how bright a value looks, nor the current | a unit | high for the decoding | an Elite port saw ghost pads, flicker and crackle at up to 0xFF a channel and stayed within 0x30; cause not separated |
 | Button lights | 19 positions by lit time; SEQ REC and the red of PLAY were exchanged upstream, corrected | `smk_input.h`: both seen lit on a unit | high | |
 | Screen and shared bus | SPI time in `strict`, a full picture 77 ms at 12 MHz | the divider | middle | screen and pads driven at the same time |
 | Flash (general) | page wrap always; `--worn`: page 0.6 ms, sector 45 ms, block 250 ms, busy bit, commands refused while busy | usual figures of 1 MiB SPI NOR parts, not read from this part's sheet | times low, behaviour high | suspend; reads through the cache while busy |

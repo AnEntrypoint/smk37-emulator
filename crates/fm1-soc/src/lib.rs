@@ -166,6 +166,9 @@ const NULL_PAGE: u32 = 0x1000;
 // its end, and OberVave, ZP-12 and FM1-DOOM touch P33 tens of millions of times a second (a
 // watchdog kick per round of their main loop; a quarter of FM1-DOOM's time was the chain).
 const SFR_LO: u32 = 0x10000;
+const PWR_CON: u32 = 0x10000;
+const PWR_CON_CORE_RESET: u32 = 0x10;
+const CHIP_RST_SRC: u32 = 0x100C0;
 const SFR_HI: u32 = 0x14000;
 
 /// The region of an address in the peripheral window (8-byte cells: every block there starts
@@ -643,11 +646,12 @@ impl Soc {
             return;
         };
         if std::env::var_os("FM1_DUAL_TRACE").is_some() || std::env::var_os("FM1_RESET_TRACE").is_some() {
-            eprintln!("chip reset at {} ms ({})", self.periph.ms(), if cause == p33::P33::RST_WDT { "watchdog" } else { "PR_PWR" });
+            eprintln!("chip reset at {} ms ({})", self.periph.ms(), match cause { p33::P33::RST_WDT => "watchdog", p33::P33::RST_CORE => "PWR_CON", _ => "PR_PWR" });
         }
         self.resets += 1;
         self.periph.chip_reset();
-        self.p33.chip_reset(cause);
+        let asked_through_pwr_con = cause == p33::P33::RST_CORE;
+        self.p33.chip_reset(if asked_through_pwr_con { 0 } else { cause });
         let mut old = std::mem::take(&mut self.usb);
         if old.cable {
             self.usb.plug(self.periph.hz);
@@ -674,6 +678,7 @@ impl Soc {
         (self.core1_charging, self.core1_ticks, self.core1_debt) = (false, 0, 0);
         self.sfr_lo.clone_from(&boot.sfr_lo);
         self.sfr = boot.sfr.clone();
+        self.sfr_set(CHIP_RST_SRC, if asked_through_pwr_con { cause as u32 } else { 0 });
         (self.sfc_con, self.sfc_unenc, self.bt_window) = (boot.sfc.0, boot.sfc.1, boot.bt_window);
         if let Some((at, bytes)) = boot.info.clone() {
             for (i, b) in bytes.into_iter().enumerate() {
@@ -1598,6 +1603,10 @@ impl Soc {
                     self.cpu1_released_once = true;
                     self.cpu1_release = true;
                     self.periph.next_due = 0; // the runner looks at it before the next instruction
+                }
+                if addr == PWR_CON && value & PWR_CON_CORE_RESET != 0 {
+                    self.reset_req.get_or_insert(p33::P33::RST_CORE);
+                    self.periph.next_due = 0;
                 }
                 self.sfr_set(addr, value)
             }

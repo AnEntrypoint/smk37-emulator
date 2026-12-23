@@ -65,6 +65,7 @@ impl P33 {
     /// `RST_SRC`'s causes.
     pub const RST_WDT: u8 = 0x04;
     pub const RST_SOFT: u8 = 0x40;
+    pub const RST_CORE: u8 = 0x20;
 
     /// The watchdog's period for `WDT_CON` bits 0..3, in ms: 1 ms doubling to 512 ms, then 1 s
     /// doubling to 32 s (the SDK's WDT_1MS .. WDT_32S; Felucca: "0xA 1 s .. 0xF 32 s").

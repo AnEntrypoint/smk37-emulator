@@ -1983,6 +1983,23 @@ mod tests {
     }
 
     #[test]
+    fn pwr_con_restarts_the_core_and_names_its_cause() {
+        let (mut cpu, mut soc) = machine(&[0xf7, 0x9f], &[(4, 0x1234)], false);
+        let mut ticked = false;
+        run_blocks(&mut cpu, &mut soc, 1000, &mut ticked).unwrap();
+        cpu.regs[4] = 0x5678;
+        soc.write32(RAM_BASE + 0x7fd80, 0x5f627375);
+        soc.write32(0x10000, 0x10);
+        assert!(soc.reset_due());
+        run_blocks(&mut cpu, &mut soc, 1000, &mut ticked).unwrap();
+        assert_eq!((soc.resets, cpu.pc, cpu.regs[4]), (1, XIP_BASE, 0x1234));
+        assert_eq!(soc.read32(RAM_BASE + 0x7fd80), 0x5f627375);
+        assert_eq!(soc.read32(0x100C0), 0x20);
+        assert_eq!(p33(&mut soc, 0x80, 0x12, 0x5e), 0);
+        assert!(!soc.reset_due());
+    }
+
+    #[test]
     fn pr_pwr_resets_the_chip_and_ram_stays() {
         // a loop on the spot: `goto -2`
         let (mut cpu, mut soc) = machine(&[0xf7, 0x9f], &[(4, 0x1234)], false);

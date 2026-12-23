@@ -315,6 +315,8 @@ pub struct Periph {
     enc_state: [u8; 8],
     enc_pending: [i32; 8],
     enc_next: [u64; 8],
+    enc_from: [u8; 8],
+    enc_moved_at: [u64; 8],
     /// The panel around the chip: the FM-1's (above), or the SMK-37's (`smk`).
     pub board: crate::Board,
     pub smk: crate::smk::Panel,
@@ -469,6 +471,8 @@ impl Default for Periph {
             enc_state: [0; 8],
             enc_pending: [0; 8],
             enc_next: [0; 8],
+            enc_from: [0; 8],
+            enc_moved_at: [0; 8],
             board: crate::Board::Fm1,
             smk: crate::smk::Panel::default(),
             smk_vel_us: 3000,
@@ -688,6 +692,7 @@ impl Periph {
         for i in 0..8 {
             if self.enc_pending[i] != 0 && self.cycles >= self.enc_next[i] {
                 let s = self.enc_state[i] as i32;
+                (self.enc_from[i], self.enc_moved_at[i]) = (s as u8, self.cycles);
                 self.enc_state[i] = ((s + self.enc_pending[i].signum()) & 3) as u8;
                 self.enc_pending[i] -= self.enc_pending[i].signum();
                 self.enc_next[i] = self.cycles + self.enc_step();
@@ -740,6 +745,8 @@ impl Periph {
             enc_state: old.enc_state,
             enc_pending: old.enc_pending,
             enc_next: old.enc_next,
+            enc_from: old.enc_from,
+            enc_moved_at: old.enc_moved_at,
             board: old.board,
             smk: old.smk,
             smk_vel_us: old.smk_vel_us,
@@ -1553,8 +1560,13 @@ impl Periph {
     /// SMK-37: the matrix rows closed in the latched column(s).
     fn smk_rows(&self) -> u32 {
         self.smk.rows(self.cycles, |i| {
-            let (a, b) = GRAY[self.enc_state[i] as usize];
-            (a != 0, b != 0)
+            let (now, before) = (GRAY[self.enc_state[i] as usize], GRAY[self.enc_from[i] as usize]);
+            let since_us = ((self.cycles - self.enc_moved_at[i]) as u128 * 1_000_000 / self.hz as u128) as u64;
+            let contact = |closed: u8, was: u8, which: usize| {
+                let bounce_us = if closed == was { 0 } else { self.smk.reality.bounce_us };
+                crate::reality::bouncing(closed != 0, (0xE0 + 2 * i + which) as u8, since_us, bounce_us)
+            };
+            (contact(now.0, before.0, 0), contact(now.1, before.1, 1))
         })
     }
 
@@ -2083,6 +2095,22 @@ mod tests {
             assert!(p.advance(1).audio_half.is_some());
         }
         assert_eq!(Periph::audio_frames_at(p.cycles, p.hz), 100 * 64);
+    }
+
+    #[test]
+    fn a_worn_encoder_bounces_on_the_contact_that_moved_and_then_settles() {
+        let seen = |worn: bool| {
+            let mut p = Periph { board: crate::Board::Smk37, ..Periph::default() };
+            if worn { p.smk.set_reality(crate::reality::Reality::worn(), p.hz); }
+            p.smk.latched = 0;
+            p.apply(&Action::Enc { enc: 0, clicks: 1 });
+            let step = p.hz / 100_000;
+            let rows: Vec<u32> = (0..2000).map(|_| { p.advance(step); p.smk_rows() }).collect();
+            (rows.windows(2).filter(|w| w[0] != w[1]).count(), *rows.last().unwrap())
+        };
+        let (clean, worn) = (seen(false), seen(true));
+        assert!(worn.0 > clean.0 && clean.0 > 0, "{clean:?} {worn:?}");
+        assert_eq!(clean.1, worn.1);
     }
 
     #[test]

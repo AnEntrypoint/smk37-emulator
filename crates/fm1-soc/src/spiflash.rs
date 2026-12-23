@@ -337,7 +337,7 @@ mod part_tests {
 
     #[test]
     fn a_page_program_stays_in_its_page_and_keeps_the_last_bytes_sent() {
-        use super::{SpiFlash, FLASH_SIZE, SPI0_BASE};
+        use super::{SpiFlash, SPI0_BASE};
         let cmd = |f: &mut SpiFlash, head: &[u8], data: &[u8]| {
             f.set_cs(true);
             for &b in head.iter().chain(data) {

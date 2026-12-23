@@ -31,22 +31,24 @@ jobs:
           from=https://github.com/keremimo/melodee/releases/download/v2.0.0-beta.1
           curl -fsSL --retry 3 -o meeting/package.fwsc "$from/melodee-smk37-elite-2.0.0-beta.1.fwsc"
           curl -fsSL --retry 3 -o meeting/modules.bin "$from/melodee-smk37-elite-2.0.0-beta.1-mods.bin"
-      - name: The newest aloop that has the lab door
+      - uses: actions/cache@v4
+        with:
+          path: mc-420/.ccache
+          key: aloop-x86_64-${{ github.run_id }}
+          restore-keys: aloop-x86_64-
+      - name: Build the MC-420's own program from its main branch
+        working-directory: mc-420
+        env: {CMAKE_CXX_COMPILER_LAUNCHER: ccache, CMAKE_C_COMPILER_LAUNCHER: ccache, ALOOP_JOBS: 4, ALOOP_LTO: 'OFF'}
         run: |
-          gh api "repos/AnEntrypoint/mc-420/actions/artifacts?name=aloop-x86_64-ubuntu&per_page=20" --jq '.artifacts[]|select(.expired|not)|"\(.workflow_run.id) \(.workflow_run.head_sha)"' > meeting/builds
-          while read -r run sha; do
-            git -C mc-420 merge-base --is-ancestor f3ad75fb "$sha" 2>/dev/null || continue
-            gh run download "$run" -R AnEntrypoint/mc-420 -n aloop-x86_64-ubuntu -D meeting
-            chmod 755 meeting/aloop
-            echo "aloop $sha of run $run"
-            exit 0
-          done < meeting/builds
-          echo "::error::mc-420 has no finished build with the lab door yet"
-          exit 1
+          content=$(cd tools/ci-image/ubuntu && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
+          export CI_IMAGE="ghcr.io/anentrypoint/mc-420-ci-ubuntu:$content-amd64"
+          echo "CI_IMAGE=$CI_IMAGE" >> "$GITHUB_ENV"
+          CCACHE_DIR=$PWD/.ccache tools/ci-image/run.sh -e CMAKE_CXX_COMPILER_LAUNCHER -e CMAKE_C_COMPILER_LAUNCHER "bash tools/host-build/build-device.sh $RUNNER_TEMP/build $RUNNER_TEMP/deps"
+          cp "$RUNNER_TEMP/build/aloop" "$GITHUB_WORKSPACE/meeting/aloop"
+          git log -1 --format='aloop %H'
       - name: They meet
         env: {SECONDS_TOGETHER: "${{ inputs.seconds || '60' }}"}
         run: |
-          content=$(cd mc-420/tools/ci-image/ubuntu && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
-          docker run --rm -v "$(dirname "$PWD"):$(dirname "$PWD")" -w "$PWD" -e SECONDS_TOGETHER --tmpfs /dev/shm:rw,exec,size=1g "ghcr.io/anentrypoint/mc-420-ci-ubuntu:$content-amd64" sh "$(dirname "$PWD")/smk37-emulator/tools/meet.sh" "$PWD"
+          docker run --rm -v "$(dirname "$PWD"):$(dirname "$PWD")" -w "$PWD" -e SECONDS_TOGETHER --tmpfs /dev/shm:rw,exec,size=1g "$CI_IMAGE" sh "$(dirname "$PWD")/smk37-emulator/tools/meet.sh" "$PWD"
       - if: always()
         run: grep -n -i -A8 "ble\|keyboard\|controller" meeting/status.json | head -n 60; grep -h "keyboard\|\[ble" meeting/rig/aloop.log | tail -n 40; tail -n 15 meeting/rig/aloop.log
