@@ -7,7 +7,11 @@
   upstream files only with the few lines that connect it.
 - Facts from the GPL firmwares and their fact sheets are used as facts; none of their code is copied here. This repository
   stays MIT.
-- Builds and tests run on GitHub Actions. On the workstation only `cargo check`.
+- The tool `smk37` is the one way to play, test and measure; `smk37 help` lists it. A new check becomes a verb or an option of it, not a program of its own.
+- On the shared workstation the finished binary runs (`./smk37` fetches it once, `smk37 update` renews it): play, link, single cases, shot and short listens, a few at a time.
+  Builds, whole suites, random runs, long loads and checked runs stay in GitHub Actions; there `uses: AnEntrypoint/smk37-emulator/tool@main` puts it on the path.
+- Results depend on emulated time only. Real time counts in `play`, `link` and cases against a real MC-420, and there the tool says when it could not keep up.
+- `play` writes everything done to a steps file; `listen` plays it again exactly. Not kept: what a linked MC-420 sent.
 - Firmware packages, flash images and device tokens are never committed.
 - A part is changed only with its evidence, and docs/ACCURACY.md is changed in the same commit.
 - Nothing is sent to a Pi before a turn is agreed in mc-420's queue.
