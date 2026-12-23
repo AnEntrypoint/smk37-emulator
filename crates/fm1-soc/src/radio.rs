@@ -135,6 +135,7 @@ pub struct Radio {
     baseband_registers: [u8; 256],
     baseband_answer: u32,
     dice: u64,
+    central_link: usize,
 }
 
 impl Default for Radio {
@@ -143,6 +144,7 @@ impl Default for Radio {
             on: false, central: Central::default(), counts: Counts::default(), hz: 0, now: 0, words: Default::default(),
             links: vec![Link::default(); LINKS], column_result: 0, enables: 0, pending: 0, second_enables: 0,
             baseband_registers: [0; 256], baseband_answer: 0, dice: 0x9E37_79B9_7F4A_7C15,
+            central_link: 0,
         }
     }
 }
@@ -254,6 +256,7 @@ impl Radio {
         if operation != 5 { return; }
         let value = self.words.get(&0x28020).copied().unwrap_or(0) as u16;
         let now = self.now;
+        if column == 14 && link == self.central_link && self.central.connected() { self.central.lost_sight(); }
         let l = &mut self.links[link];
         let was = l.state();
         l.columns[column] = value;
@@ -339,6 +342,7 @@ impl Radio {
         let heard = !self.lost_on_the_way();
         let reply = if heard { self.central.heard_advertising(kind, &payload, end) } else { AdvertisingReply::Nothing };
         let gap = self.us(INTER_FRAME_US);
+        let receiver = if kind & 0x40 != 0 { 0x80 } else { 0 };
         match reply {
             AdvertisingReply::Nothing => {}
             AdvertisingReply::ScanRequest(request) => {
@@ -346,14 +350,15 @@ impl Radio {
                 let mut block = self.block(soc, link).unwrap();
                 let answer_length = (block.get(FIELD_DATA_HEADER + 2) >> 8) as usize;
                 let answer = block.transmit_payload(1, answer_length);
-                self.links[link].at(received, Step::AdvertisingReceived { header: [0x43, request.len() as u8], payload: request });
+                self.links[link].at(received, Step::AdvertisingReceived { header: [0x43 | receiver, request.len() as u8], payload: request });
                 let answered = received + gap + self.us(airtime_us(answer_length));
                 self.links[link].at(answered, Step::ScanAnswered { payload: answer });
             }
             AdvertisingReply::Connect(request) => {
                 let received = end + gap + self.us(airtime_us(request.len()));
+                self.central_link = link;
                 self.central.connecting(received + self.us(TRANSMIT_WINDOW_DELAY_US));
-                self.links[link].at(received, Step::AdvertisingReceived { header: [0x45, request.len() as u8], payload: request });
+                self.links[link].at(received, Step::AdvertisingReceived { header: [0x45 | receiver, request.len() as u8], payload: request });
                 let base = received + self.us(TRANSMIT_WINDOW_DELAY_US);
                 self.links[link].at(base, Step::ConnectionBegins { base });
                 return;

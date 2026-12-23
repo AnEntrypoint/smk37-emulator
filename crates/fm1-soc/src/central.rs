@@ -66,7 +66,6 @@ pub struct Central {
     pub to_keyboard: VecDeque<Vec<u8>>,
     pub history: Vec<String>,
     hz: u64,
-    random_address: bool,
     scanned: bool,
     current_interval: u16,
     anchor: u64,
@@ -93,7 +92,7 @@ impl Default for Central {
         Central {
             wants: false, interval: 9, longest_attribute: 247, loss: 0.0, clock_error_ppm: 20, stage: Stage::Resting,
             name: String::new(), keyboard_address: None, agreed_attribute: 23, from_keyboard: VecDeque::new(),
-            to_keyboard: VecDeque::new(), history: vec![], hz: 0, random_address: true, scanned: false, current_interval: 9,
+            to_keyboard: VecDeque::new(), history: vec![], hz: 0, scanned: false, current_interval: 9,
             anchor: 0, counter: 0, unmapped: 0, update: None, sequence: false, expected: false, in_flight: None,
             outgoing: VecDeque::new(), partial: vec![], last_heard: 0, event_answered: false, packets: 0, silent: 0,
             payload_limit: SHORTEST_PAYLOAD, service: (0, 0), value: 0, notify: 0,
@@ -142,7 +141,6 @@ impl Central {
     pub fn heard_advertising(&mut self, kind: u16, payload: &[u8], _end: u64) -> AdvertisingReply {
         if self.stage != Stage::Listening || kind & 15 != 0 || payload.len() < 6 { return AdvertisingReply::Nothing; }
         let address: [u8; 6] = payload[..6].try_into().unwrap();
-        self.random_address = kind & 0x10 != 0;
         self.keyboard_address = Some(address);
         self.read_name(&payload[6..]);
         if !self.scanned {

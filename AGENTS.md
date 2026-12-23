@@ -1,6 +1,8 @@
 # Working here
 
-- Upstream files (crates/fm1-*, tools, web, isa, tests, docs/fm1-emu-*) keep their comments, so that upstream fixes can be
+- The target is our own firmware on Melodee. Other firmwares count only as evidence of how the hardware behaves.
+- A change replaces the old text; nothing is kept beside it.
+- Upstream files (crates/fm1-*, tools, web, isa, tests, docs/environment.md, isa-notes.md, stock-firmware.md) keep their comments, so that upstream fixes can be
   taken in as patches against commit e8efd2af. Everything of ours is in files of its own, without comments, and touches
   upstream files only with the few lines that connect it.
 - Facts from the GPL firmwares and their fact sheets are used as facts; none of their code is copied here. This repository

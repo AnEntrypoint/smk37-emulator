@@ -18,8 +18,8 @@ Sure: high = seen on a unit or in several firmwares; middle = one source or a dr
 | Screen and shared bus | SPI time in `strict`, a full picture 77 ms at 12 MHz | the divider | middle | screen and pads driven at the same time |
 | Flash (general) | page wrap always; `--worn`: page 0.6 ms, sector 45 ms, block 250 ms, busy bit, commands refused while busy | usual figures of 1 MiB SPI NOR parts, not read from this part's sheet | times low, behaviour high | suspend; reads through the cache while busy |
 | Resources of a package (general) | laid at 0xCB000 on an FM-1, at 0x9F000 on an SMK-37; upstream used the FM-1's place for both, so Melodee had no radio program, factory sounds or font on the SMK | `fm1_flash_map.h`, and Melodee's own refusal | high | |
-| Flash identity | B3 60 14 in `smk37`; upstream's SMK board says EB 60 14 | SMK-dee and older Melodee refuse EB; the Pro port names EB | low | read it from the owner's unit |
-| USB | MIDI and sound, by upstream | released firmwares | middle | |
+| Flash identity | B3 60 14 in `smk37`; upstream's SMK board says EB 60 14 | Melodee takes both; the port to the Pro names EB | low | read it from the owner's unit |
+| USB | MIDI and sound, by upstream | released firmwares of several makers | middle | |
 | UART sending, MIDI OUT jack (general) | each byte takes its wire time from the divider, `jack_out` has byte and moment, overruns counted; an FM-1 has no pin for it | `smk_uart_tx.h` | high | |
 | Bluetooth radio (general) | registers of the baseband as Melodee's driver uses them: advertising, scan answers, a connection as peripheral with windows, channels, acknowledgement, repeats, loss, clock error | `docs/BLE-HW-FACTS.md` of the firmware | middle | encryption, scanning and calling out find nobody, extended advertising, the factory firmware's own stack |
 | MC-420's end of the air | discovery, notifications, interval requests; refuses pairing | Bluetooth specification, `ble_gatt.h` of the MC-420 | middle | |
