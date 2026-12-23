@@ -9,7 +9,7 @@ const BEGIN: [u8; 6] = [0xF0, 0x22, 0x24, 0x35, 0x7F, 0xF7];
 const WORDS_FOR_THE_UPDATER_FROM: u32 = 0xE000_0000;
 const FINISHED: u32 = 0xF000_0000;
 const RECORD_OF_THE_STAGED_LOADER: u32 = 0x01C7_FD88;
-const RECORD_BYTES: u32 = 76;
+const RECORD_BYTES: u32 = 80;
 const HEADER_BLOCK: usize = 0x30;
 const LARGEST_LOADER: usize = 512 << 10;
 const ASKS_BEFORE_IT_READS_MS: u64 = 1500;
@@ -126,7 +126,12 @@ fn say_yes_if_it_asks(k: &mut Keyboard, seen: Seen) -> Result<(), String> {
 
 fn staged_loader(k: &mut Keyboard) -> Option<usize> {
     let r: Vec<u8> = (0..RECORD_BYTES).map(|i| k.m.soc.read8(RECORD_OF_THE_STAGED_LOADER + i)).collect();
-    (r[6..8] == *b"AT" && r[0..2] != [0, 0]).then(|| u32::from_le_bytes([r[72], r[73], r[74], r[75]]) as usize)
+    place_in(&r)
+}
+
+fn place_in(record: &[u8]) -> Option<usize> {
+    let sum = fwsc::crc16(&record[2..]);
+    (record[6..8] == *b"AT" && sum != 0 && record[..2] == sum.to_le_bytes()).then(|| u32::from_le_bytes([record[72], record[73], record[74], record[75]]) as usize)
 }
 
 pub fn serve(k: &mut Keyboard, stream: &[u8], seconds: u64, seen: Seen) -> Result<Served, String> { served(k, stream, seconds, seen, true) }
@@ -229,6 +234,14 @@ mod tests {
         let asked = request(&message(READ, &[0, 0x78, 0x56, 0x34, 0x12, 5, 1, 0])).unwrap();
         assert_eq!((asked.at, asked.length), (0x1234_5678, 0x105));
         assert!(request(&message(WHO, &[0; 20])).is_none());
+    }
+
+    #[test]
+    fn a_record_counts_only_once_all_of_it_is_written() {
+        let mut whole = [&[0x32, 0x7D, 0x0D, 0x5A, 1, 0x5A][..], b"ATota-SMK-37 Pro_900", &[0; 54]].concat();
+        whole[72..76].copy_from_slice(&0xE0000u32.to_le_bytes());
+        assert_eq!(place_in(&whole), Some(0xE0000));
+        for written in 0..75 { assert_eq!(place_in(&[&whole[..written], &vec![0; 80 - written][..]].concat()), None, "{written} bytes"); }
     }
 
     #[test]

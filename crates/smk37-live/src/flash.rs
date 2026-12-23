@@ -291,7 +291,8 @@ impl Bench {
     }
 
     fn boots(&self, label: &str, which: usize, flash: &[u8], foreign: bool, part: &mut Part) -> Result<Vec<u8>, String> {
-        let mut k = Keyboard::on(&self.all[which].package, Some(flash), self.setup_with(foreign))?;
+        let setup = self.setup_with(foreign);
+        let mut k = Keyboard::on(&self.all[which].package, Some(flash), Setup { flash_times: setup.flash_times.filter(|_| which != STOCK), ..setup })?;
         guard(&mut k);
         let (note, peak) = (|| {
             rest(&mut k, STARTED_AFTER_MS)?;
@@ -481,9 +482,11 @@ impl Bench {
 
             let mut restored = running;
             restored[RESTORED].copy_from_slice(&home[RESTORED]);
-            for start in ["first start after the restore", "second start after the restore"] { restored = self.boots(start, STOCK, &restored, d.foreign, &mut part)?; }
-            let other: Vec<usize> = BACK_AFTER_A_RESTORE.into_iter().flat_map(|span| changed_in(span, &home, &restored)).collect();
-            part.expect(format!("the restore brings bootloader, pairing, calibration, data and sounds back {}", sectors(other.clone())), other.is_empty());
+            for start in ["first start after the restore", "second start after the restore"] {
+                restored = self.boots(start, STOCK, &restored, d.foreign, &mut part)?;
+                let other: Vec<usize> = BACK_AFTER_A_RESTORE.into_iter().flat_map(|span| changed_in(span, &home, &restored)).collect();
+                part.expect(format!("{start}: bootloader, pairing, calibration, data and sounds are as before {}", sectors(other.clone())), other.is_empty());
+            }
             Ok::<(), String>(())
         })();
         part.ends(end);
