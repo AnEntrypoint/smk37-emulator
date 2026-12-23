@@ -30,4 +30,5 @@
 - `--check` and `--faults seed` work with every verb that starts a keyboard (examine.rs). Variables and stack ends come from symbols.txt beside the package; without it, writes outside a variable are not seen.
 - Two loops write neighbouring variables on purpose and are accepted by name: fm1_cstart clears all of .bss, and the loader of the factory curves writes pads and keys in one loop (smk_trim_key).
 - A stop in the first two seconds of interrupts is told but not wrong: the start switches them off for about 90 ms while the Bluetooth part begins.
+- The longest turn of the main loop is the longest time between two feeds of the watchdog from the second second on; a firmware that also feeds it elsewhere shows less.
 - Faults look at the machine between pieces of a run; the moment is exact to one instruction for planned ones, to 64 while a cut waits for a flash operation.

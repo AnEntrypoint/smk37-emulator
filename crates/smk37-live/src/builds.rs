@@ -7,6 +7,9 @@ const ARTIFACT: &str = "firmware";
 const PACKAGE: &str = "package.fwsc";
 const SYMBOLS: &str = "symbols.txt";
 const GREEN: &str = "green";
+const TRIES: u32 = 5;
+const PAUSE_BETWEEN_TRIES: std::time::Duration = std::time::Duration::from_secs(5);
+const NO_USE_TO_REPEAT: [&str; 3] = ["HTTP 404", "no valid artifacts", "no artifact"];
 const SECONDS_TO_ASK: &str = "40";
 const SECONDS_TO_FETCH: &str = "600";
 
@@ -59,8 +62,14 @@ fn newest_kept() -> Option<String> {
 }
 
 fn gh(seconds: &str, arguments: &[&str]) -> Result<String, String> {
-    let out = Command::new("timeout").arg(seconds).arg("gh").args(arguments).output().map_err(|e| format!("gh: {e}"))?;
-    if out.status.success() { return Ok(String::from_utf8_lossy(&out.stdout).into_owned()); }
+    let mut tried = 1;
+    let out = loop {
+        let out = Command::new("timeout").arg(seconds).arg("gh").args(arguments).output().map_err(|e| format!("gh: {e}"))?;
+        if out.status.success() { return Ok(String::from_utf8_lossy(&out.stdout).into_owned()); }
+        if tried == TRIES || NO_USE_TO_REPEAT.iter().any(|t| String::from_utf8_lossy(&out.stderr).contains(t)) { break out; }
+        tried += 1;
+        std::thread::sleep(PAUSE_BETWEEN_TRIES);
+    };
     Err(format!("gh {}: {}", arguments[..2.min(arguments.len())].join(" "), String::from_utf8_lossy(&out.stderr).trim()))
 }
 

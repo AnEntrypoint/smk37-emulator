@@ -24,7 +24,7 @@ const BUTTONS: [(&str, u8); 18] = [
 #[derive(Clone)]
 pub struct Case { pub name: String, setups: Vec<String>, cold: bool, strict: bool, lines: Vec<String> }
 
-struct Known { shown: u32, drums: Vec<Sound>, base: f32, examine: Option<&'static Examination> }
+struct Known { shown: u32, drums: Vec<Sound>, base: f32, examine: Option<&'static Examination>, battery: bool }
 
 struct Look { at: u64, pads: [u32; 16], lamps: Vec<f32> }
 
@@ -100,7 +100,7 @@ fn dial_index(name: &str) -> usize { name[1..].parse::<usize>().unwrap() - 1 + i
 
 impl<'a> Player<'a> {
     fn new(known: &'a Known, package: &'a [u8], flash: &[u8], strict: bool, partners: &'a (dyn Fn() -> Box<dyn Partner> + Sync)) -> Result<Player<'a>, String> {
-        Ok(Player { k: Keyboard::on(package, Some(flash), Setup { strict, radio: partners().by_radio(), examine: known.examine, ..Default::default() })?, known, package, strict, jack: vec![], starts: vec![], began: HashMap::new(), partner: partners(), heard: vec![],
+        Ok(Player { k: Keyboard::on(package, Some(flash), Setup { strict, radio: partners().by_radio(), examine: known.examine, battery: known.battery, ..Default::default() })?, known, package, strict, jack: vec![], starts: vec![], began: HashMap::new(), partner: partners(), heard: vec![],
             looks: vec![], recordings: HashMap::new(), pressed: HashMap::new(), presses: 0, watched: HashMap::new(), late: 0, dials: vec![], lights: vec![], problems: vec![] })
     }
     fn now(&self) -> u64 { self.k.microseconds() / 1000 }
@@ -523,7 +523,7 @@ impl<'a> Player<'a> {
                 "power" => {
                     let flash = self.k.flash();
                     let radio = self.partner.by_radio();
-                    self.k = Keyboard::on(self.package, Some(&flash), Setup { strict: self.strict, radio, examine: self.known.examine, ..Default::default() }).expect("the same package started before");
+                    self.k = Keyboard::on(self.package, Some(&flash), Setup { strict: self.strict, radio, examine: self.known.examine, battery: self.known.battery, ..Default::default() }).expect("the same package started before");
                     writes = 0;
                     self.partner.keyboard_restarts();
                     self.looks.clear();
@@ -612,6 +612,7 @@ impl Shelf {
 
 pub struct Order<'a> {
     pub examine: Option<&'static Examination>,
+    pub battery: bool,
     pub build: &'a Build,
     pub shelf: &'a Shelf,
     pub wanted: Vec<String>,
@@ -642,7 +643,7 @@ fn learnt(blank: Known, order: &Order, flash: &[u8]) -> Result<Known, String> {
     p.listen("bass", 500, &[words("during bass tap U1 450")]);
     let base = p.recordings["bass"][0].part(80.0, 450.0).pitch().unwrap_or(32.7);
     let drums = p.recordings["drum"].clone();
-    Ok(Known { drums, base, examine: order.examine, ..blank })
+    Ok(Known { drums, base, examine: order.examine, battery: order.battery, ..blank })
 }
 
 fn evidence(p: &Player, folder: &Path, label: &str) -> Vec<PathBuf> {
@@ -682,7 +683,7 @@ pub fn run(order: &Order) -> Result<(bool, Value), String> {
     let runs = order.shelf.chosen(&order.wanted, order.share);
     if runs.is_empty() { return Err(format!("no case is named {}", order.wanted.join(", "))); }
     let shown = order.build.symbol("shown").ok_or_else(|| format!("{} has no \"shown\", the structure the cases read the screen from", order.build.name))?;
-    let blank = Known { shown, drums: vec![], base: 32.7, examine: None };
+    let blank = Known { shown, drums: vec![], base: 32.7, examine: None, battery: false };
     std::fs::create_dir_all(&order.results).map_err(|e| format!("{}: {e}", order.results.display()))?;
     if order.between.is_some() { order.before_each()?; }
     let flash = Keyboard::on(&order.build.package, None, Setup::default())?.flash();

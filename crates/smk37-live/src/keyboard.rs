@@ -13,6 +13,7 @@ const COMMAND_MODULES: u8 = 84;
 const SETTLED_AFTER_MS: u64 = 5000;
 const CHIP: [u8; 3] = [0xB3, 0x60, 0x14];
 const LOADER_HOME: u32 = 0x01C0_A800;
+pub const BEGUN_BY_US: u64 = 2_000_000;
 const EMPTY_PACKETS_NOTED: u64 = 20;
 const SECTOR: usize = 4096;
 const INSTRUCTIONS_A_LOOK: u32 = 1000;
@@ -39,6 +40,8 @@ pub const SEQ: u8 = 15;
 pub const PLAY: u8 = 16;
 pub const REC: u8 = 17;
 
+pub struct LongestTurn { pub ms: f64, pub ended_at_us: u64 }
+
 pub struct Heard { pub at_us: u64, pub bytes: Vec<u8> }
 
 #[derive(Clone, Debug)]
@@ -50,6 +53,7 @@ pub struct Setup {
     pub reality: Reality,
     pub flash_times: Option<FlashTimes>,
     pub radio: bool,
+    pub battery: bool,
     pub examine: Option<&'static Examination>,
 }
 
@@ -89,7 +93,7 @@ impl Keyboard {
         m.soc.flash.jedec = CHIP;
         if let Some(image) = flash { m.soc.restore_flash(image); }
         m.soc.make_real(setup.reality, setup.flash_times);
-        m.soc.usb_plug();
+        if !setup.battery { m.soc.usb_plug(); }
         if setup.radio { m.soc.radio_on(); }
         if let Some(e) = setup.examine { e.begin(&mut m, package); }
         let mut k = Keyboard::around(m);
@@ -108,6 +112,11 @@ impl Keyboard {
     }
 
     fn in_microseconds(&self, cycles: u64) -> u64 { (cycles as u128 * 1_000_000 / self.m.soc.periph.hz as u128) as u64 }
+    pub fn cable(&mut self, plugged: bool) { if plugged { self.m.soc.usb_plug(); } else { self.m.soc.usb.cable = false; } }
+    pub fn longest_turn(&self) -> LongestTurn {
+        let t = &self.m.soc.turns;
+        LongestTurn { ms: self.in_microseconds(t.longest) as f64 / 1000.0, ended_at_us: self.in_microseconds(t.longest_ended_at) }
+    }
     pub fn microseconds(&self) -> u64 { self.in_microseconds(self.m.soc.periph.cycles) }
 
     pub fn run_until(&mut self, until_us: u64) -> Result<(), String> {
@@ -124,6 +133,7 @@ impl Keyboard {
 
     fn collect(&mut self) {
         let at_us = self.microseconds();
+        if at_us < BEGUN_BY_US { self.m.soc.turns.forget(); }
         self.watch_flash(at_us);
         let empty = self.m.soc.usb.audio_empty.min(EMPTY_PACKETS_NOTED) as usize;
         while self.usb_empty_at.len() < empty { self.usb_empty_at.push(at_us); }

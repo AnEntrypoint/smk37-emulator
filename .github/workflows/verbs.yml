@@ -24,6 +24,7 @@ env:
   TOOL: |
     ends() { local wanted=$1 code=0; shift; echo "== smk37 $*"; "$RUNNER_TEMP/smk37" "$@" || code=$?; [ "$code" = "$wanted" ] || { echo "exit $code instead of $wanted"; return 1; }; }
     beta=$RUNNER_TEMP/beta.fwsc
+    [ -s "$beta" ] || curl -fsSL --retry 3 -o "$beta" "$RELEASE/melodee-smk37-elite-2.0.0-beta.1.fwsc"
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -40,15 +41,11 @@ jobs:
       - run: cargo test --release --locked -p smk37-live
       - run: |
           cargo build --release --locked -p smk37-live
-          curl -fsSL --retry 3 -o target/release/beta.fwsc "$RELEASE/melodee-smk37-elite-2.0.0-beta.1.fwsc"
-          sha256sum target/release/beta.fwsc
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: tool
           retention-days: 1
-          path: |
-            target/release/smk37
-            target/release/beta.fwsc
+          path: target/release/smk37
   flash:
     needs: build
     runs-on: ubuntu-24.04

@@ -1,4 +1,5 @@
 use crate::builds::Build;
+use crate::keyboard::BEGUN_BY_US;
 use fm1_soc::check::{Checks, Finding, Kind, StackLimit, Symbol};
 use fm1_soc::faults::{FaultKind, Faults};
 use fm1_soc::machine::Machine;
@@ -11,7 +12,7 @@ const FIRST_FAULT_US: u64 = 1_000_000;
 const STACKS: [(&str, &str, &str); 4] = [("main", "_ustack_lo", "_ustack_top"), ("interrupts", "_sstack_lo", "_sstack_top"), ("second core", "_cpu1_stacks_lo", "_cpu1_ustack_top"), ("second core's interrupts", "_cpu1_ustack_top", "_cpu1_sstack_top")];
 const FLAGS: Range<usize> = 9..16;
 const FOUND_WRONG: [Kind; 2] = [Kind::Race, Kind::LostUpdate];
-const BEGUN_BY_US: u64 = 2_000_000;
+const ONE_BLOCK_OF_32_FRAMES_US: f64 = 32.0 * 544.0 / 24.0;
 const ONE_LOOP_FILLS_NEIGHBOURS: [&str; 2] = ["fm1_cstart", "smk_trim_key"];
 const LONGEST_LIST: usize = 30;
 
@@ -50,7 +51,7 @@ impl Examination {
         let ours = package == self.package;
         let filled = self.symbols.iter().filter(|s| ours && ONE_LOOP_FILLS_NEIGHBOURS.contains(&s.name.as_str()));
         let accepted = filled.map(|s| (Kind::WroteOutside, s.address..s.address + s.size)).collect();
-        m.check(Checks { stop: !self.wishes.goes_on, accepted, symbols: if ours { self.symbols.clone() } else { vec![] }, stack_limits: if ours { self.stack_limits.clone() } else { vec![] }, ..Checks::default() });
+        m.check(Checks { late_us: ONE_BLOCK_OF_32_FRAMES_US, stop: !self.wishes.goes_on, accepted, symbols: if ours { self.symbols.clone() } else { vec![] }, stack_limits: if ours { self.stack_limits.clone() } else { vec![] }, ..Checks::default() });
     }
 
     pub fn end(&self, m: &Machine) {
@@ -83,7 +84,7 @@ impl Examination {
 
     pub fn told(&self) -> (bool, String, Value) {
         let seen = self.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let wrong = |f: &&Finding| f.stops || FOUND_WRONG.contains(&f.kind) || f.kind == Kind::InterruptLost && f.last_us > BEGUN_BY_US;
+        let wrong = |f: &&Finding| f.stops || FOUND_WRONG.contains(&f.kind) || matches!(f.kind, Kind::InterruptLost | Kind::InterruptLate) && f.last_us > BEGUN_BY_US;
         let mut findings: Vec<&Finding> = seen.findings.values().collect();
         findings.sort_by_key(|f| (!wrong(f), f.at_us));
         let right = !findings.iter().any(wrong);

@@ -49,6 +49,7 @@ firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; with
       --go-on              list everything instead of stopping at the first
   --faults seed        power cuts, radio loss, bounce, noise, slow and failing flash in the first --seconds n, 60
 
+  --battery            no USB cable; the steps "cable 1" and "cable 0" plug and pull it
   --out folder  --json  --strict  --worn  --loss share  --flash file  --modules file  --erase-ms n
 exit code 0: right, 1: something is wrong, 2: it could not run";
 
@@ -56,7 +57,7 @@ const VERBS: [&str; 15] = ["flash", "delay", "time", "compare", "play", "run", "
 const TAKES_A_VALUE: [&str; 28] = ["--faults", "--against", "--cuts", "--erase-ms", "--limit", "--script", "--listing", "--disassembly", "--read", "--floats", "--times", "--within", "--mc420", "--midi", "--seconds", "--share", "--players", "--at", "--out", "--loss", "--flash", "--modules", "--interval", "--cases", "--symbols", "--seed", "--runs", "--between"];
 const FAULTS_WITHIN_SECONDS: u64 = 60;
 const USB_RATE: u32 = 48_000;
-const SWITCHES: [&str; 7] = ["--check", "--go-on", "--usb-audio", "--silent", "--json", "--strict", "--worn"];
+const SWITCHES: [&str; 8] = ["--battery", "--check", "--go-on", "--usb-audio", "--silent", "--json", "--strict", "--worn"];
 const SECTOR_ERASES_A_BLOCK_TAKES: u64 = 5;
 const PLACES_OF_THE_CASES: [&str; 2] = ["instrument/cases", "/data/workspace/smk37-instrument/instrument/cases"];
 
@@ -93,7 +94,7 @@ impl Asked {
     fn setup(&self, radio: bool) -> Result<Setup, String> {
         let worn = self.has("--worn");
         let slow = self.number::<u32>("--erase-ms")?.map(|ms| FlashTimes { sector_us: ms as u64 * 1000, block_us: ms as u64 * SECTOR_ERASES_A_BLOCK_TAKES * 1000, ..FlashTimes::TYPICAL });
-        Ok(Setup { strict: self.has("--strict"), reality: if worn { Reality::worn() } else { Reality::default() }, flash_times: slow.or(worn.then_some(FlashTimes::TYPICAL)), radio, examine: self.examination.get().copied() })
+        Ok(Setup { strict: self.has("--strict"), reality: if worn { Reality::worn() } else { Reality::default() }, flash_times: slow.or(worn.then_some(FlashTimes::TYPICAL)), radio, battery: self.has("--battery"), examine: self.examination.get().copied() })
     }
     fn keyboard(&self, build: &Build, radio: bool) -> Result<Keyboard, String> { self.keyboard_as(build, self.setup(radio)?) }
     fn keyboard_as(&self, build: &Build, setup: Setup) -> Result<Keyboard, String> {
@@ -106,7 +107,7 @@ impl Asked {
         k.m.soc.radio.central.loss = self.number("--loss")?.unwrap_or(0.0);
         Ok(k)
     }
-    fn again(&self, build: &Build) -> String { format!("smk37 {}{}", build.asked_as, self.options.iter().filter(|o| matches!(o.0.as_str(), "--strict" | "--worn" | "--loss" | "--flash" | "--modules" | "--erase-ms" | "--check" | "--faults") || (o.0 == "--seconds" && self.has("--faults"))).map(|o| format!(" {} {}", o.0, o.1)).collect::<String>().trim_end()) }
+    fn again(&self, build: &Build) -> String { format!("smk37 {}{}", build.asked_as, self.options.iter().filter(|o| matches!(o.0.as_str(), "--strict" | "--worn" | "--loss" | "--flash" | "--modules" | "--erase-ms" | "--battery" | "--check" | "--faults") || (o.0 == "--seconds" && self.has("--faults"))).map(|o| format!(" {} {}", o.0, o.1)).collect::<String>().trim_end()) }
     fn repeated(&self, firmware: Option<&str>) -> String {
         let options = self.options.iter().filter(|o| o.0 != "--json").flat_map(|(name, value)| [name.as_str(), value.as_str()]).filter(|w| !w.is_empty());
         let words = ["smk37"].into_iter().chain(firmware).chain([self.verb.as_str()]).chain(self.rest.iter().map(String::as_str)).chain(options);
@@ -142,7 +143,7 @@ fn run_cases(asked: &Asked) -> Result<Answer, String> {
     let build = asked.build()?;
     let players = if way.is_some() { 1 } else { asked.players()? };
     let partners = || -> Box<dyn Partner> { match &way { Some(way) => Box::new(RealPartner::new(way.clone())), None => Box::new(StandIn::default()) } };
-    let order = cases::Order { examine: asked.examination.get().copied(), again: asked.again(&build), build: &build, shelf: &shelf, wanted, share, players, results: asked.results(), partners: &partners, quiet: asked.has("--json"), between: asked.value("--between").map(String::from) };
+    let order = cases::Order { battery: asked.has("--battery"), examine: asked.examination.get().copied(), again: asked.again(&build), build: &build, shelf: &shelf, wanted, share, players, results: asked.results(), partners: &partners, quiet: asked.has("--json"), between: asked.value("--between").map(String::from) };
     let (right, json) = cases::run(&order)?;
     Ok(Answer { right, text: String::new(), json })
 }
@@ -192,8 +193,10 @@ fn listen(asked: &Asked) -> Result<Answer, String> {
     let heard: String = player.events.iter().map(|e| format!("{e}\n")).collect();
     let files: String = player.files.iter().map(|f| format!("{}\n", f.display())).collect();
     let text = format!("{heard}{files}{} missed blocks{}\n", player.starved, end.as_ref().err().map(|w| format!("\n{w}")).unwrap_or_default());
+    let turn = k.longest_turn();
+    let text = format!("{text}longest turn of the main loop after the start: {} ms, ended at {} us\n", turn.ms, turn.ended_at_us);
     let text = if usb.is_null() { text } else { format!("{text}usb {usb}\n") };
-    Ok(Answer { right: end.is_ok() && player.starved == 0, text, json: json!({"events": player.events, "files": player.files, "missed": player.starved, "halted": end.err(), "at_us": k.microseconds(), "usb_audio": usb}) })
+    Ok(Answer { right: end.is_ok() && player.starved == 0, text, json: json!({"events": player.events, "files": player.files, "missed": player.starved, "halted": end.err(), "at_us": k.microseconds(), "usb_audio": usb, "longest_turn_ms": turn.ms, "longest_turn_ended_at_us": turn.ended_at_us}) })
 }
 
 fn time_of(asked: &Asked) -> Result<Answer, String> {

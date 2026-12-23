@@ -202,7 +202,7 @@ fn a_stack_past_its_end_is_found_and_its_depth_is_told() {
 #[test]
 fn the_step_into_the_program_goes_on_with_the_other_stack() {
     let mut m = simple(&[[RETURN_FROM_INTERRUPT.to_vec(), PUSH.repeat(4)].concat()]);
-    (m.cpu.user, m.cpu.usp, m.cpu.reti) = (false, STACK - 64, XIP_BASE + 2);
+    (m.cpu.user, m.cpu.usp, m.cpu.sreg_store[1]) = (false, STACK - 64, XIP_BASE + 2);
     let limits = vec![StackLimit { name: "program".into(), low: STACK - 96, high: STACK - 64 }, StackLimit { name: "interrupts".into(), low: STACK - 64, high: STACK }];
     let (kinds, m) = look(m, Checks { stack_limits: limits, ..Checks::default() }, 40);
     assert_eq!(kinds, []);

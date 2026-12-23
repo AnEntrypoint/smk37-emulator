@@ -10,7 +10,8 @@ if [ -z "$have" ] || [ "${1:-}" = update ]; then
     if [ -n "$run" ] && [ ! -x "$shelf/$run/smk37" ]; then
         mkdir -p "$shelf"
         way=$(mktemp -d "$shelf/way.XXXXXX")
-        timeout 600 gh run download "$run" -R "$repository" -n smk37-x86_64 -D "$way" || { rm -r "$way"; exit 2; }
+        for try in 1 2 3 4 5; do timeout 600 gh run download "$run" -R "$repository" -n smk37-x86_64 -D "$way" && break; sleep 5; done
+        [ -f "$way/smk37" ] || { rm -r "$way"; exit 2; }
         chmod +x "$way/smk37"
         mv "$way" "$shelf/$run"
     fi

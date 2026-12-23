@@ -45,6 +45,7 @@ pub mod radio;
 pub mod reality;
 pub mod check;
 pub mod faults;
+pub mod turns;
 pub mod usb;
 
 pub use lcd::{write_bmp, Lcd};
@@ -406,6 +407,7 @@ pub struct Soc {
     /// USB0 and, with a cable (`usb_plug`), a host on the other end (usb.rs).
     pub usb: usb::Usb,
     pub radio: radio::Radio,
+    pub turns: turns::Turns,
     /// Exact skipping of cpu0's polling loops (`machine::run_blocks`).
     pub loop_skip: machine::LoopSkip,
     /// Chip resets so far (the watchdog's, PR_PWR's: p33.rs), and the cause of one to come
@@ -579,6 +581,7 @@ impl Soc {
             hwsrc: Default::default(),
             usb: Default::default(),
             radio: Default::default(),
+            turns: Default::default(),
             // (FM1_TRACE: a trace shows every instruction as it runs, not a probe's)
             loop_skip: machine::LoopSkip::new(std::env::var_os("FM1_NO_LOOPSKIP").is_none() && std::env::var_os("FM1_TRACE").is_none()),
             resets: 0,
@@ -651,6 +654,7 @@ impl Soc {
             self.usb.plug(self.periph.hz);
         }
         self.radio.chip_reset();
+        self.turns.restart();
         self.radio_changed();
         self.usb.keep_recording(&mut old); // (a computer's recording goes on across the reset)
         (self.paused, self.lock_owner, self.cpu1_release, self.cpu1_released_once, self.crc) = ([false; 2], None, false, false, 0);
@@ -693,6 +697,7 @@ impl Soc {
                 let con = self.p33.reg(p33::P33::WDT_CON, false);
                 let pd = &mut self.periph;
                 let before = pd.wdt_at;
+                if fed { self.turns.fed(pd.cycles); }
                 if con & 0x10 == 0 {
                     pd.wdt_at = u64::MAX;
                 } else if fed || pd.wdt_at == u64::MAX {
