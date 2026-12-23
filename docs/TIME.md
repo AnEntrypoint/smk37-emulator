@@ -38,6 +38,7 @@ numbers, `0x` numbers, numbers with a point as floats, names of symbols as their
             call bench_track 2 as stab
             call bench_track 3 as pad
             call bench_track 4 as drums
+            call bench_effects as effects
             call bench_mix as mix
         end
     end
@@ -51,9 +52,11 @@ numbers, `0x` numbers, numbers with a point as floats, names of symbols as their
     use played 0 1 4
     use played 0 2 12
 
-The longest way of a job is drums and stab on one core, pad, bass and lead on the other, then the mix; the worst of all jobs:
+Its own runner pins the cost model of upstream e8efd2af; this one has the times measured since, so its numbers differ (drums at most 263 against 288 us in the first job).
+It also shares the parts among two cores block by block, which a script cannot. A rough figure from the longest of each part, not the runner's "chip worst",
+is drums and stab on one core, pad, bass, lead and effects on the other, then the mix; the largest of all jobs:
 
-    jq '[.jobs[].sections[0].calls | ([.drums.most_us + .stab.most_us, .pad.most_us + .bass.most_us + .lead.most_us] | max) + .mix.most_us] | max'
+    jq '[.jobs[].sections[0].calls | ([.drums.most_us + .stab.most_us, .pad.most_us + .bass.most_us + .lead.most_us + .effects.most_us] | max) + .mix.most_us] | max'
 
 ## The screen's bench
 

@@ -28,7 +28,8 @@ firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; with
   shot [steps]         a picture of screen and pads after the steps, or --at ms
   listen <steps>       play steps and record; again what play recorded
       --usb-audio          also what a computer records over USB: usb-audio.wav, empty packets
-  load                 time of every part of the sound, missed blocks
+  load                 time of every part of the sound, missed blocks, the longest block on each core;
+                       wrong above half a block, or --limit us
   link --mc420 a:p     link to an MC-420 and count the traffic, --seconds n
   probe                call it over Bluetooth from a stand-in and play
   fetch                get the newest build
@@ -50,11 +51,13 @@ firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; with
   --faults seed        power cuts, radio loss, bounce, noise, slow and failing flash in the first --seconds n, 60
 
   --battery            no USB cable; the steps cable 1 and cable 0 plug and pull it
+  --bootloader file    start through this bootloader, as the chip does after power and after every reset: a plain .boot file,
+                       or the word shelf for m-bootloader 3.1, fetched if missing
   --out folder  --json  --strict  --worn  --loss share  --flash file  --modules file  --erase-ms n
 exit code 0: right, 1: something is wrong, 2: it could not run";
 
 const VERBS: [&str; 15] = ["flash", "delay", "time", "compare", "play", "run", "cases", "shot", "listen", "load", "random", "link", "probe", "fetch", "help"];
-const TAKES_A_VALUE: [&str; 28] = ["--faults", "--against", "--cuts", "--erase-ms", "--limit", "--script", "--listing", "--disassembly", "--read", "--floats", "--times", "--within", "--mc420", "--midi", "--seconds", "--share", "--players", "--at", "--out", "--loss", "--flash", "--modules", "--interval", "--cases", "--symbols", "--seed", "--runs", "--between"];
+const TAKES_A_VALUE: [&str; 29] = ["--bootloader", "--faults", "--against", "--cuts", "--erase-ms", "--limit", "--script", "--listing", "--disassembly", "--read", "--floats", "--times", "--within", "--mc420", "--midi", "--seconds", "--share", "--players", "--at", "--out", "--loss", "--flash", "--modules", "--interval", "--cases", "--symbols", "--seed", "--runs", "--between"];
 const FAULTS_WITHIN_SECONDS: u64 = 60;
 const USB_RATE: u32 = 48_000;
 const SWITCHES: [&str; 8] = ["--battery", "--check", "--go-on", "--usb-audio", "--silent", "--json", "--strict", "--worn"];
@@ -91,10 +94,11 @@ impl Asked {
     }
     fn players(&self) -> Result<usize, String> { Ok(self.number("--players")?.unwrap_or_else(|| if std::env::var_os("CI").is_some() { std::thread::available_parallelism().map_or(2, |n| n.get()) } else { 4 })) }
     fn results(&self) -> PathBuf { self.value("--out").map(PathBuf::from).unwrap_or_else(|| builds::shelf().join("results")) }
+    fn bootloader(&self) -> Result<Option<&'static [u8]>, String> { self.value("--bootloader").map(|asked| flash::bootloader_from(asked).map(|b| &*b.leak())).transpose() }
     fn setup(&self, radio: bool) -> Result<Setup, String> {
         let worn = self.has("--worn");
         let slow = self.number::<u32>("--erase-ms")?.map(|ms| FlashTimes { sector_us: ms as u64 * 1000, block_us: ms as u64 * SECTOR_ERASES_A_BLOCK_TAKES * 1000, ..FlashTimes::TYPICAL });
-        Ok(Setup { strict: self.has("--strict"), reality: if worn { Reality::worn() } else { Reality::default() }, flash_times: slow.or(worn.then_some(FlashTimes::TYPICAL)), radio, battery: self.has("--battery"), examine: self.examination.get().copied(), chip: None })
+        Ok(Setup { strict: self.has("--strict"), reality: if worn { Reality::worn() } else { Reality::default() }, flash_times: slow.or(worn.then_some(FlashTimes::TYPICAL)), radio, battery: self.has("--battery"), examine: self.examination.get().copied(), chip: None, bootloader: self.bootloader()? })
     }
     fn keyboard(&self, build: &Build, radio: bool) -> Result<Keyboard, String> { self.keyboard_as(build, self.setup(radio)?) }
     fn keyboard_as(&self, build: &Build, setup: Setup) -> Result<Keyboard, String> {
@@ -107,7 +111,7 @@ impl Asked {
         k.m.soc.radio.central.loss = self.number("--loss")?.unwrap_or(0.0);
         Ok(k)
     }
-    fn again(&self, build: &Build) -> String { format!("smk37 {}{}", build.asked_as, self.options.iter().filter(|o| matches!(o.0.as_str(), "--strict" | "--worn" | "--loss" | "--flash" | "--modules" | "--erase-ms" | "--battery" | "--check" | "--faults") || (o.0 == "--seconds" && self.has("--faults"))).map(|o| format!(" {} {}", o.0, o.1)).collect::<String>().trim_end()) }
+    fn again(&self, build: &Build) -> String { format!("smk37 {}{}", build.asked_as, self.options.iter().filter(|o| matches!(o.0.as_str(), "--bootloader" | "--strict" | "--worn" | "--loss" | "--flash" | "--modules" | "--erase-ms" | "--battery" | "--check" | "--faults") || (o.0 == "--seconds" && self.has("--faults"))).map(|o| format!(" {} {}", o.0, o.1)).collect::<String>().trim_end()) }
     fn repeated(&self, firmware: Option<&str>) -> String {
         let options = self.options.iter().filter(|o| o.0 != "--json").flat_map(|(name, value)| [name.as_str(), value.as_str()]).filter(|w| !w.is_empty());
         let words = ["smk37"].into_iter().chain(firmware).chain([self.verb.as_str()]).chain(self.rest.iter().map(String::as_str)).chain(options);
@@ -143,7 +147,7 @@ fn run_cases(asked: &Asked) -> Result<Answer, String> {
     let build = asked.build()?;
     let players = if way.is_some() { 1 } else { asked.players()? };
     let partners = || -> Box<dyn Partner> { match &way { Some(way) => Box::new(RealPartner::new(way.clone())), None => Box::new(StandIn::default()) } };
-    let order = cases::Order { battery: asked.has("--battery"), examine: asked.examination.get().copied(), again: asked.again(&build), build: &build, shelf: &shelf, wanted, share, players, results: asked.results(), partners: &partners, quiet: asked.has("--json"), between: asked.value("--between").map(String::from) };
+    let order = cases::Order { battery: asked.has("--battery"), bootloader: asked.bootloader()?, examine: asked.examination.get().copied(), again: asked.again(&build), build: &build, shelf: &shelf, wanted, share, players, results: asked.results(), partners: &partners, quiet: asked.has("--json"), between: asked.value("--between").map(String::from) };
     let (right, json) = cases::run(&order)?;
     Ok(Answer { right, text: String::new(), json })
 }
@@ -248,9 +252,10 @@ fn answer(asked: &Asked) -> Result<Answer, String> {
         "cases" => { let list = shelf(asked)?.list(); right(list.clone(), json!(list.lines().collect::<Vec<_>>())) }
         "shot" | "listen" => listen(asked),
         "load" => {
-            let sets = load::measure(&asked.build()?)?;
-            let missed = sets.iter().any(|s| s["missed"] != 0);
-            Ok(Answer { right: !missed, text: load::as_text(&sets), json: json!(sets) })
+            let sets = load::measure(&asked.build()?, asked.bootloader()?)?;
+            let limit = asked.number("--limit")?.unwrap_or_else(load::usual_limit_us);
+            let right = sets.iter().all(|s| load::fits(s, limit));
+            Ok(Answer { right, text: load::as_text(&sets, limit), json: json!(sets) })
         }
         "random" => {
             let build = asked.build()?;

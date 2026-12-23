@@ -13,7 +13,7 @@
 //! factory bank there. `usr_fill_defaults` puts this emulator's own small bank into a blank one
 //! (in the board's layout, `UsrLayout`), `usr_load_syx` a DX7 32-voice bank.
 
-pub(crate) fn unmask(buf: &mut [u8], mut key: u16) {
+pub fn unmask(buf: &mut [u8], mut key: u16) {
     for b in buf {
         *b ^= key as u8;
         key = (key << 1) ^ if key & 0x8000 != 0 { 0x1021 } else { 0 };

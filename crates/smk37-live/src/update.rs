@@ -129,7 +129,11 @@ fn staged_loader(k: &mut Keyboard) -> Option<usize> {
     (r[6..8] == *b"AT" && r[0..2] != [0, 0]).then(|| u32::from_le_bytes([r[72], r[73], r[74], r[75]]) as usize)
 }
 
-pub fn serve(k: &mut Keyboard, stream: &[u8], seconds: u64, seen: Seen) -> Result<Served, String> {
+pub fn serve(k: &mut Keyboard, stream: &[u8], seconds: u64, seen: Seen) -> Result<Served, String> { served(k, stream, seconds, seen, true) }
+
+pub fn serve_the_started_loader(k: &mut Keyboard, stream: &[u8], seconds: u64) -> Result<Served, String> { served(k, stream, seconds, &mut |_| {}, false) }
+
+fn served(k: &mut Keyboard, stream: &[u8], seconds: u64, seen: Seen, ends_when_staged: bool) -> Result<Served, String> {
     pass(k, 1500, seen)?;
     asked_who(k, seen)?;
     k.forget();
@@ -138,7 +142,7 @@ pub fn serve(k: &mut Keyboard, stream: &[u8], seconds: u64, seen: Seen) -> Resul
     let mut answered = 0;
     for _ in 0..seconds * 1000 {
         pass(k, 1, seen)?;
-        if let Some(at) = staged_loader(k) { return Ok(Served::Staged(at)); }
+        if let Some(at) = staged_loader(k).filter(|_| ends_when_staged) { return Ok(Served::Staged(at)); }
         let mut finished = false;
         for asked in std::mem::take(&mut k.heard).iter().filter_map(|h| request(&h.bytes)) {
             finished |= asked.at == FINISHED;

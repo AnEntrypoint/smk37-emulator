@@ -87,7 +87,8 @@ jobs:
       - run: chmod +x "$RUNNER_TEMP/smk37"
       - run: |
           eval "$TOOL"
-          ends 0 "$beta" delay --limit 20
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/mods.bin" "$RELEASE/melodee-smk37-elite-2.0.0-beta.1-mods.bin"
+          ends 0 "$beta" delay --limit 20 --modules "$RUNNER_TEMP/mods.bin"
       - if: '!cancelled()'
         run: |
           eval "$TOOL"

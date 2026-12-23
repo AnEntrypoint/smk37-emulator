@@ -1,7 +1,7 @@
 # SMK-37 Elite emulator
 
 Runs the firmware packages of the M-VAVE SMK-37 Elite unchanged, connects to a real MC-420 as if it were the keyboard, and is
-the machine on which our own firmware ([smk37-instrument](https://github.com/AnEntrypoint/smk37-instrument), on Melodee) is
+the machine on which our own firmware (the [SMK-420](https://github.com/AnEntrypoint/SMK-420), on Melodee) is
 proven before anybody flashes it. The Pro and the MKE-P37 are the same keyboard under other names.
 
     cargo build --release -p smk37-live

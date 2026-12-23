@@ -399,7 +399,7 @@ mod tests {
 
     #[test]
     fn the_benches_in_the_description_can_be_read() {
-        let names = ["setup", "notes", "track", "mix", "loops", "view", "piece", "start", "knob"].iter().map(|n| format!("01c00000 F bench_{n}\n")).collect::<String>() + "01c00100 O rect\n01c00200 O pixels\n";
+        let names = ["setup", "notes", "track", "effects", "mix", "loops", "view", "piece", "start", "knob"].iter().map(|n| format!("01c00000 F bench_{n}\n")).collect::<String>() + "01c00100 O rect\n01c00200 O pixels\n";
         let names = Names::read(&names).unwrap();
         let described = |title: &str| {
             let text = include_str!("../../../docs/TIME.md").split(title).nth(1).unwrap().split("\n## ").next().unwrap();

@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const REPOSITORY: &str = "AnEntrypoint/smk37-instrument";
+const REPOSITORY: &str = "AnEntrypoint/SMK-420";
 const WORKFLOW: &str = "firmware.yml";
 const ARTIFACT: &str = "firmware";
 const PACKAGE: &str = "package.fwsc";
@@ -34,6 +34,10 @@ impl Build {
 
     pub fn symbol(&self, name: &str) -> Option<u32> {
         self.symbols.lines().map(|l| l.split_whitespace().collect::<Vec<_>>()).find(|w| w.last() == Some(&name)).and_then(|w| u32::from_str_radix(w[0], 16).ok())
+    }
+
+    pub fn size_of(&self, name: &str) -> Option<u32> {
+        self.symbols.lines().map(|l| l.split_whitespace().collect::<Vec<_>>()).find(|w| w.last() == Some(&name)).and_then(|w| u32::from_str_radix(w.get(w.len().checked_sub(2)?)?, 16).ok())
     }
 
     pub fn of(asked: Option<&str>) -> Result<Build, String> {

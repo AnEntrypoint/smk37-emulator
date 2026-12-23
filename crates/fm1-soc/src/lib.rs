@@ -1416,8 +1416,17 @@ impl Soc {
             Region::Sfcenc => self.sfr_get(addr),
             Region::XipFlash => {
                 let o = (addr - XIP_BASE) as usize + XIP_FLASH_OFFSET;
-                let g = |i: usize| self.flash.mem.get(i).copied().unwrap_or(0xff);
-                u32::from_le_bytes([g(o), g(o + 1), g(o + 2), g(o + 3)])
+                let blk = o & !31;
+                let mut seen = [0xffu8; 64];
+                let there = 64.min(self.flash.mem.len() - blk);
+                seen[..there].copy_from_slice(&self.flash.mem[blk..blk + there]);
+                for (n, block) in seen[..there].chunks_mut(32).enumerate() {
+                    let at = blk + 32 * n;
+                    if let Some(key) = self.sfc_key.filter(|_| self.sfc_scrambled(at)) {
+                        fwsc::unmask(block, key ^ ((at - XIP_FLASH_OFFSET) >> 2) as u16);
+                    }
+                }
+                u32::from_le_bytes([seen[o - blk], seen[o - blk + 1], seen[o - blk + 2], seen[o - blk + 3]])
             }
             Region::Ovl => self.ovl.read32_end(addr - OVL_BASE),
             Region::Sram2 => self.sram2.read32_end(addr - SRAM2_BASE),
@@ -1969,6 +1978,26 @@ mod tests {
             assert!((0..64).all(|i| soc.read8(RAM_BASE + 0x100 + i) == i as u8 ^ 0x5a), "command {command:#x}");
             for i in 0..64 { soc.write8(RAM_BASE + 0x100 + i, 0); }
         }
+    }
+
+    #[test]
+    fn the_chip_behind_the_image_is_deciphered_unless_the_plain_window_covers_it() {
+        let mut soc = Soc::new(1 << 16, vec![0; 0x8000]);
+        soc.xip_flash = true;
+        let at = 0xc1000;
+        let plain: Vec<u8> = (0..64).map(|i| i as u8 * 3 + 1).collect();
+        soc.flash.mem[at..at + 64].copy_from_slice(&plain);
+        let window = XIP_BASE + (at - XIP_FLASH_OFFSET) as u32;
+        assert_eq!(soc.read8(window + 33), plain[33], "no cipher, no change");
+        soc.sfc_boot(0x1234);
+        let mut wanted = plain.clone();
+        for (n, block) in wanted.chunks_mut(32).enumerate() { fwsc::unmask(block, 0x1234 ^ ((at - XIP_FLASH_OFFSET + 32 * n) >> 2) as u16); }
+        assert_ne!(wanted, plain);
+        for i in 0..64u32 { assert_eq!(soc.read8(window + i), wanted[i as usize], "byte {i}"); }
+        assert_eq!(soc.read16(window + 34).to_le_bytes(), wanted[34..36]);
+        soc.sfc_unenc = (window, window + 0xfff);
+        soc.write32(0x40300, 3);
+        for i in 0..64u32 { assert_eq!(soc.read8(window + i), plain[i as usize], "plain byte {i}"); }
     }
 
     #[test]

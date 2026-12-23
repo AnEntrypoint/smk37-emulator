@@ -13,6 +13,8 @@
 - Results depend on emulated time only. Real time counts in `play`, `link` and cases against a real MC-420, and there the tool says when it could not keep up.
 - `play` writes everything done to a steps file; `listen` plays it again exactly. Not kept: what a linked MC-420 sent.
 - `smk37 flash` sees the flash after every erase and page program; a cut falls between two of them, and the loader taken from the staged flash has to finish from there.
+- `--bootloader` (boot.rs) plays the ROM: after power and after every chip reset it takes the container from flash 0xA0, checks it, copies the payload to 0x01C02000 and jumps there, RAM otherwise kept.
+  Its descriptor at r0 has no read callback, which m-bootloader 3.1 does not use; the maker's bootloader would. Compiled code is dropped at each reset, for the application in flash may be another by then.
 - `smk37 delay` counts in frames of 544/24 us, not in milliseconds: the chip plays 24 000 000/544 = 44 117.6 frames a second.
 - `smk37 time` is described in docs/TIME.md; a test reads the scripts there.
 - Firmware packages, flash images and device tokens are never committed.

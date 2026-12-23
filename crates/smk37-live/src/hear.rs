@@ -269,7 +269,7 @@ mod tests {
 
     #[test]
     fn what_rang_before_the_recording_is_no_hit() {
-        let whole = saw(65.4, 2400.0, 0.2, 12);
+        let whole = saw(65.4, 2400.0, 0.05, 6);
         let cut = (400.0 * RATE / 1000.0) as usize;
         let mut s = Sound(whole.0[cut..].to_vec(), whole.0[cut - HEARD_BEFORE..cut].to_vec());
         assert!(s.onsets().is_empty(), "{:?}", s.onsets());

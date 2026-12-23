@@ -34,6 +34,7 @@ pub struct P33 {
     changed: u64,
     /// What the last transfer asks of the chip (`take_event`).
     event: Option<Event>,
+    fuses: [u8; 64],
 }
 
 /// A register write the chip acts on (the Soc takes it after each access).
@@ -52,7 +53,7 @@ pub struct Snap(u32, u32, u8, u8, u16, u64);
 
 impl Default for P33 {
     fn default() -> Self {
-        Self { con: 0, dat: 0, step: 0, cmd: 0, addr: 0, regs: Box::new([0; 0x800]), changed: 0, event: None }
+        Self { con: 0, dat: 0, step: 0, cmd: 0, addr: 0, regs: Box::new([0; 0x800]), changed: 0, event: None, fuses: [0; 64] }
     }
 }
 
@@ -62,6 +63,10 @@ impl P33 {
     pub const RST_SRC: u16 = 0x12;
     pub const WDT_CON: u16 = 0x80;
     pub const PR_PWR: u16 = 0xa0;
+    const FUSE_BANK: usize = 0xb0;
+    const FUSE_ROW_AND_BYTE: usize = 0xb1;
+    const FUSE_READ: usize = 0xb2;
+    const KEY_IN_THE_FUSES: usize = 16 + 3 * 4 + 1;
     /// `RST_SRC`'s causes.
     pub const RST_WDT: u8 = 0x04;
     pub const RST_SOFT: u8 = 0x40;
@@ -92,6 +97,16 @@ impl P33 {
     /// A register's value as the firmware last left it (`rtc`: the RTC domain's bank).
     pub fn reg(&self, addr: u16, rtc: bool) -> u8 {
         self.regs[Self::index(addr, rtc)]
+    }
+
+    pub fn burn_key(&mut self, key: u16) {
+        self.fuses[Self::KEY_IN_THE_FUSES..Self::KEY_IN_THE_FUSES + 2].copy_from_slice(&key.to_le_bytes());
+    }
+
+    fn fuse(&self) -> u8 {
+        let (bank, place) = (self.regs[Self::FUSE_BANK] as usize >> 6, self.regs[Self::FUSE_ROW_AND_BYTE] as usize);
+        let (row, byte) = (place >> 6, place >> 2 & 3);
+        self.fuses[16 * bank + 4 * row + byte]
     }
 
     fn index(addr: u16, rtc: bool) -> usize {
@@ -140,6 +155,7 @@ impl P33 {
             2 => {
                 let i = Self::index(self.addr, self.con & 0x100 != 0);
                 if self.cmd & 0x80 != 0 {
+                    if i == Self::FUSE_READ { return self.fuse(); }
                     return self.regs[i];
                 }
                 let r = &mut self.regs[i];
@@ -185,6 +201,18 @@ mod tests {
         }
         p.write(P33::CON, p.read(P33::CON) & !0x101);
         last
+    }
+
+    #[test]
+    fn the_chip_key_is_read_from_the_fuses_byte_by_byte() {
+        let mut p = P33::default();
+        p.burn_key(0x980f);
+        let mut row = |bank: u8, row: u8| (0..3).fold(0u32, |v, j| {
+            access(&mut p, 0, 0xb0, bank << 6, false);
+            access(&mut p, 0, 0xb1, row << 6 | j << 2 | 2, false);
+            v | (access(&mut p, 0x80, 0xb2, 0, false) as u32) << (8 * j)
+        });
+        assert_eq!((row(1, 3) >> 8 & 0xffff, row(1, 2), row(0, 3)), (0x980f, 0, 0));
     }
 
     #[test]

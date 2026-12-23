@@ -1,3 +1,4 @@
+use crate::boot;
 use crate::builds::{self, Build};
 use crate::crew;
 use crate::keyboard::{CHIP_EVERY_FIRMWARE_KNOWS, Handover, Keyboard, Setup, Write, PATCH};
@@ -29,28 +30,36 @@ const TRIM_MARK: (usize, &[u8]) = (0x224, b"trimdat\0");
 const COPY_HEAD: usize = 16;
 const COPY_SPAN: Span = CALIBRATION_COPY..CALIBRATION_COPY + COPY_HEAD + 0x22C;
 const A_POINT_OF_THIS_KEYBOARD: usize = 0xC100A;
+const RESTORED: Span = 0x4000..FLASH;
+const PROGRAM_AND_SETTINGS: Span = 0x4000..0xC0000;
+const SOUNDS_OF_V016: Span = 0xF4000..0xFE000;
+const BACK_AFTER_A_RESTORE: [Span; 4] = [BOOTLOADER, DATA_OF_V016, SOUNDS_OF_V016, CALIBRATION_COPY..FLASH];
 const APPLICATION: Span = 0x4000..0x93000;
 const BODY: Span = 0x4000..0x9D000;
 const COMMIT: Span = 0x91000..0x92000;
 const STAGED: Span = 0xBB000..0xC0000;
 const IN_ANOTHER_BOOTLOADER: Span = 0x3F00..0x3F20;
-const KEYBOARD_NUMBER: usize = 0xC0000;
+const ADDRESS_AND_SUM: Span = 0xC0000..0xC000A;
+const STAGED_BY_OLDER_MELODEES: Span = 0xE0000..0xE5000;
 const HEARD_ABOVE: u32 = 200;
 const LIT_PIXELS: usize = 1000;
 const NOTE_ON: u8 = 0x90;
 const BASS_KEY: u8 = 20;
 const DRUM_KEY: u8 = 0;
 const STARTED_AFTER_MS: u64 = 6000;
+const LOADER_STARTED_AFTER_MS: u64 = 3000;
 const SECTORS_STAGED: u64 = 8;
 const SECTORS_INSTALLED: u64 = 200;
 
 const ORIGINALS: &str = "https://raw.githubusercontent.com/djStrombo/SMK-dee/5f80fcefe4c58ade53e73285eda30f4cacdf9af1/web/firmware";
+const M_BOOTLOADER: Original = Original { file: "m-bootloader-3.1.boot", from: BOOTLOADER_RELEASE, there: "smk37-uboot.boot", sum: "01ff8ec6694b6bff565d228bc69b6e4c215e4838e49c757d8f9ed04f17637bb7" };
 const SECONDS_TO_FETCH: &str = "900";
 pub const KEPT_HERE: &str = "shelf";
-struct Original { file: &'static str, there: &'static str, sum: &'static str }
-const V016: Original = Original { file: "stock-016.fwsc", there: "SMK-37_Elite_016.fwsc", sum: "b2ee38abfef3ae922e4eecdb8a551e14345300ae6f270265feacd33b6ef99cb6" };
-const DEE: Original = Original { file: "smk-dee.fwsc", there: "smk-dee-elite.fwsc", sum: "2682685bb86919c9b585394134027d681e85eebe719864a0697274593e76d973" };
-const MELODEE: Original = Original { file: "melodee.fwsc", there: "melodee-smk37-elite-v1.3.2.fwsc", sum: "4382c67a25cbe40a24bf8df41fa11413a74789ab8c3119114723d296493a49b9" };
+const BOOTLOADER_RELEASE: &str = "https://github.com/jvitkauskas/m-bootloader/releases/download/v3.1";
+struct Original { file: &'static str, from: &'static str, there: &'static str, sum: &'static str }
+const V016: Original = Original { file: "stock-016.fwsc", from: ORIGINALS, there: "SMK-37_Elite_016.fwsc", sum: "b2ee38abfef3ae922e4eecdb8a551e14345300ae6f270265feacd33b6ef99cb6" };
+const DEE: Original = Original { file: "smk-dee.fwsc", from: ORIGINALS, there: "smk-dee-elite.fwsc", sum: "2682685bb86919c9b585394134027d681e85eebe719864a0697274593e76d973" };
+const MELODEE: Original = Original { file: "melodee.fwsc", from: ORIGINALS, there: "melodee-smk37-elite-v1.3.2.fwsc", sum: "4382c67a25cbe40a24bf8df41fa11413a74789ab8c3119114723d296493a49b9" };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cuts { Places(usize), Everywhere }
@@ -128,9 +137,12 @@ fn hear(part: &mut Part, demanded: bool, what: String, peak: u32) {
 
 pub fn ordinary_session(k: &mut Keyboard, ours: bool) -> (bool, String, Value) {
     let mut part = Part::new("an ordinary session");
-    for span in GUARDED.into_iter().filter(|s| ours || *s != FIRST_STARTED) { k.guard(span.start, span.end); }
+    let copy_of_the_calibration = CALIBRATION_COPY..FLASH;
+    let copied_at_the_start = k.has_its_own_bootloader();
+    for span in GUARDED.into_iter().filter(|s| (ours || *s != FIRST_STARTED) && !(copied_at_the_start && *s == copy_of_the_calibration)) { k.guard(span.start, span.end); }
     let end = (|| {
         rest(k, STARTED_AFTER_MS)?;
+        if copied_at_the_start { k.guard(copy_of_the_calibration.start, copy_of_the_calibration.end); }
         part.fact("writes_while_starting", k.writes.len());
         for channel in 0..5u8 {
             let note = if channel == 4 { 36 } else { 60 };
@@ -175,7 +187,7 @@ fn fetched(original: &Original) -> Result<PathBuf, String> {
     if path.exists() && sum_of(&path)? == original.sum { return Ok(path); }
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let on_the_way = folder.join(format!("{}.{}.part", original.file, std::process::id()));
-    let address = format!("{ORIGINALS}/{}", original.there);
+    let address = format!("{}/{}", original.from, original.there);
     let got = Command::new("timeout").args([SECONDS_TO_FETCH, "curl", "-fsSL", "--retry", "3", "-o"]).arg(&on_the_way).arg(&address).status().map_err(|e| format!("curl: {e}"))?;
     let whole = got.success() && sum_of(&on_the_way)? == original.sum;
     let moved = if whole { std::fs::rename(&on_the_way, &path).map_err(|e| e.to_string()) } else { Err(format!("{address} did not come, or with another checksum")) };
@@ -186,6 +198,11 @@ fn fetched(original: &Original) -> Result<PathBuf, String> {
 fn package_from(folder: &str, original: &Original) -> Result<Vec<u8>, String> {
     let own = Path::new(folder).join(original.file);
     let path = if folder != KEPT_HERE && own.exists() { own } else { fetched(original)? };
+    std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+pub fn bootloader_from(asked: &str) -> Result<Vec<u8>, String> {
+    let path = if asked == KEPT_HERE { fetched(&M_BOOTLOADER)? } else { PathBuf::from(asked) };
     std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -206,7 +223,7 @@ impl Installed {
         for step in &self.steps {
             lay(&mut now, step);
             without_loader += (now[STAGED] != self.before[STAGED]) as usize;
-            half_with_mark += (now[COMMIT].iter().any(|b| *b != 0xFF) && now[BODY] != self.before[BODY] && now[BODY] != self.after[BODY]) as usize;
+            half_with_mark += (now[COMMIT] == self.after[COMMIT] && now[COMMIT] != self.before[COMMIT] && now[BODY] != self.after[BODY]) as usize;
         }
         part.fact("states_on_the_way", self.steps.len());
         part.fact("without_the_staged_loader", without_loader);
@@ -234,35 +251,61 @@ fn another_bootloader_starts(flash: &[u8]) -> Vec<u8> {
 }
 
 struct Bench { setup: Setup, all: [Named; 4], lived_in: Vec<u8> }
+
+fn default_calibration() -> Vec<u8> {
+    let mut flash = vec![0xFF; FLASH];
+    fwsc::smk_trim_fill_defaults(&mut flash);
+    flash[CALIBRATION_RECORD].to_vec()
+}
 const OURS: usize = 0;
 const STOCK: usize = 1;
 
 struct Beginning { part: Part, installed: Option<Installed>, running: Option<Vec<u8>> }
 struct Loss { owner: bool, foreign: bool }
+struct Detour { via: usize, foreign: bool }
 struct Journey { foreign: bool, from: usize, to: usize, back: bool }
 
 impl Bench {
     fn patience(&self, seconds: u64, sectors: u64) -> u64 { seconds + self.setup.flash_times.map_or(0, |t| t.sector_us * sectors / 1_000_000) }
 
+    fn setup_with(&self, foreign: bool) -> Setup { Setup { bootloader: self.setup.bootloader.filter(|_| foreign), ..self.setup } }
+
+    fn bootloader(&self, foreign: bool) -> &'static str {
+        match (foreign, self.setup.bootloader) {
+            (false, _) => "the maker's bootloader",
+            (true, None) => "another bootloader (its calibration guard rebuilt)",
+            (true, Some(_)) => "the given bootloader itself",
+        }
+    }
+
     fn fresh(&self, which: usize) -> Result<Vec<u8>, String> { Ok(Keyboard::on(&self.all[which].package, None, Setup::default())?.flash()) }
 
-    fn after_a_first_start_of_v016(&self) -> Result<Vec<u8>, String> {
+    fn after_a_first_start_of_v016(&self) -> Result<(Vec<u8>, Part), String> {
         let mut flash = self.fresh(STOCK)?;
         flash[DATA_OF_V016].fill(0xFF);
-        let mut k = Keyboard::on(&self.all[STOCK].package, Some(&flash), Setup { chip: self.setup.chip, ..Setup::default() })?;
-        rest(&mut k, STARTED_AFTER_MS)?;
-        let mut flash = k.flash();
-        if !has(&flash, FIRST_STARTED_MARK.start, b"usrdata\0") { return Err("V016's first start leaves no mark at 0xEAFF8".into()); }
-        fwsc::smk_trim_fill_defaults(&mut flash);
+        let started = |flash: &[u8]| {
+            let mut k = Keyboard::on(&self.all[STOCK].package, Some(flash), Setup { chip: self.setup.chip, ..Setup::default() })?;
+            rest(&mut k, STARTED_AFTER_MS).map(|_| k.flash())
+        };
+        flash = started(&flash)?;
+        let mut part = Part::new("V016 starts for the first time, nothing of its own there");
+        part.expect("it leaves its mark at 0xEAFF8", has(&flash, FIRST_STARTED_MARK.start, b"usrdata\0"));
+        part.fact("sectors_written", sectors(changed_in(DATA_OF_V016, &vec![0xFF; FLASH], &flash)));
+        flash = started(&flash)?;
+        part.expect("its second start writes the calibration that a new keyboard has here", flash[CALIBRATION_RECORD] == default_calibration());
+        part.expect("its second start writes an address for the radio", flash[ADDRESS_AND_SUM].iter().any(|b| *b != 0xFF));
         flash[A_POINT_OF_THIS_KEYBOARD] += 1;
-        for i in 0..10 { flash[KEYBOARD_NUMBER + i] = 0x31 + i as u8; }
-        Ok(flash)
+        Ok((flash, part))
     }
 
     fn calibrated(&self, which: usize, foreign: bool) -> Result<Vec<u8>, String> {
         let mut flash = self.fresh(which)?;
-        flash[KEPT_BY_EVERY_LOADER].copy_from_slice(&self.lived_in[KEPT_BY_EVERY_LOADER]);
+        for span in [BOOTLOADER, KEPT_BY_EVERY_LOADER] { flash[span.clone()].copy_from_slice(&self.lived_in[span]); }
         if !foreign { return Ok(flash); }
+        if let Some(container) = self.setup.bootloader {
+            boot::lay_into(&mut flash, container)?;
+            return Ok(flash);
+        }
         for b in &mut flash[IN_ANOTHER_BOOTLOADER] { *b ^= 0x5A; }
         Ok(another_bootloader_starts(&flash))
     }
@@ -277,8 +320,8 @@ impl Bench {
     }
 
     fn boots(&self, label: &str, which: usize, flash: &[u8], foreign: bool, part: &mut Part) -> Result<Vec<u8>, String> {
-        let begins = if foreign { another_bootloader_starts(flash) } else { flash.to_vec() };
-        let mut k = Keyboard::on(&self.all[which].package, Some(&begins), self.setup)?;
+        let begins = if foreign && self.setup.bootloader.is_none() { another_bootloader_starts(flash) } else { flash.to_vec() };
+        let mut k = Keyboard::on(&self.all[which].package, Some(&begins), self.setup_with(foreign))?;
         guard(&mut k);
         let (note, peak) = (|| {
             rest(&mut k, STARTED_AFTER_MS)?;
@@ -299,14 +342,14 @@ impl Bench {
         Ok(k.flash())
     }
 
-    fn stage(&self, from: usize, flash: &[u8], stream: &[u8], part: &mut Part) -> Result<Option<(Vec<u8>, Handover)>, String> {
-        let mut k = Keyboard::on(&self.all[from].package, Some(flash), self.setup)?;
+    fn stage(&self, from: usize, flash: &[u8], stream: &[u8], foreign: bool, part: &mut Part) -> Result<Option<(Vec<u8>, Handover)>, String> {
+        let mut k = Keyboard::on(&self.all[from].package, Some(flash), self.setup_with(foreign))?;
         rest(&mut k, 5000)?;
         let started = k.flash();
         guard(&mut k);
         k.writes.clear();
         let end = update::serve(&mut k, stream, self.patience(60, SECTORS_STAGED), &mut |_| {});
-        let place = if from == OURS { STAGED } else { SETTINGS_OF_THE_MAKER };
+        let place = match from { OURS => STAGED, STOCK => SETTINGS_OF_THE_MAKER, _ => STAGED_BY_OLDER_MELODEES };
         let outside: std::collections::BTreeSet<usize> = k.writes.iter().filter_map(|w| w.sector).filter(|at| !place.contains(at)).collect();
         part.writes.push((self.all[from].name, together(&k.writes)));
         part.expect(format!("staging writes nothing but the staging place {}", sectors(outside.clone())), outside.is_empty() && k.touched.is_empty());
@@ -329,7 +372,7 @@ impl Bench {
 
     fn install(&self, from: usize, flash: &[u8], to: usize, foreign: bool, part: &mut Part) -> Result<Option<Installed>, String> {
         let stream = update::as_the_updater_sends_it(&self.all[to].package);
-        let Some((before, loader)) = self.stage(from, flash, &stream, part)? else { return Ok(None) };
+        let Some((before, loader)) = self.stage(from, flash, &stream, foreign, part)? else { return Ok(None) };
         let mut k = self.loader(&loader, &before);
         guard(&mut k);
         let (mut steps, mut last) = (vec![], before.clone());
@@ -342,7 +385,7 @@ impl Bench {
         part.writes.push(("the loader", together(&k.writes)));
         part.expect(format!("no state on the way touches bootloader, calibration or its copy {}", sectors(k.touched.clone())), k.touched.is_empty());
         if end != Ok(Served::Finished) { return Err(format!("the loader does not finish: {end:?}")); }
-        let title = format!("{} to {}, {}", self.all[from].name, self.all[to].name, bootloader(foreign));
+        let title = format!("{} to {}, {}", self.all[from].name, self.all[to].name, self.bootloader(foreign));
         let done = Installed { title, to, before, steps, after: k.flash(), loader };
         done.tell_of_the_way(part);
         part.expect("the installed application is the package's", self.fresh(to)?[APPLICATION] == done.after[APPLICATION]);
@@ -358,7 +401,7 @@ impl Bench {
     }
 
     fn begin(&self, foreign: bool) -> Beginning {
-        let mut b = Beginning { part: Part::new(format!("V016 to ours and restored, {}", bootloader(foreign))), installed: None, running: None };
+        let mut b = Beginning { part: Part::new(format!("V016 to ours and restored, {}", self.bootloader(foreign))), installed: None, running: None };
         let end = self.begun(foreign, &mut b);
         b.part.ends(end);
         b
@@ -379,8 +422,38 @@ impl Bench {
         Ok(())
     }
 
+    fn in_one_keyboard(&self) -> Part {
+        let mut part = Part::new("V016 to ours in one keyboard: the given bootloader starts application, loader and application itself");
+        let end = (|| {
+            let before = self.calibrated(STOCK, true)?;
+            let stream = update::as_the_updater_sends_it(&self.all[OURS].package);
+            let mut k = Keyboard::on(&self.all[STOCK].package, Some(&before), self.setup_with(true))?;
+            rest(&mut k, STARTED_AFTER_MS)?;
+            let copy = k.flash()[COPY_SPAN].to_vec();
+            part.expect("its first start copies the calibration", copy.starts_with(b"TRIMCOPY") && copy[COPY_HEAD..] == before[CALIBRATION_RECORD]);
+            let resets = k.m.soc.resets;
+            let staged = update::serve(&mut k, &stream, self.patience(60, SECTORS_STAGED), &mut |_| {})?;
+            part.expect("V016 stages the loader", matches!(staged, Served::Staged(_)));
+            rest(&mut k, LOADER_STARTED_AFTER_MS)?;
+            part.expect("the chip is reset once", k.m.soc.resets == resets + 1);
+            let installed = update::serve_the_started_loader(&mut k, &stream, self.patience(180, SECTORS_INSTALLED))?;
+            part.expect("the loader that the bootloader started installs ours", installed == Served::Finished);
+            rest(&mut k, STARTED_AFTER_MS)?;
+            part.expect(format!("the chip is reset again, {} resets", k.m.soc.resets - resets), k.m.soc.resets == resets + 2);
+            let flash = k.flash();
+            part.expect("the installed application is the package's", self.fresh(OURS)?[APPLICATION] == flash[APPLICATION]);
+            part.expect("the bootloader, the calibration and its copy are as before", flash[BOOTLOADER] == before[BOOTLOADER] && flash[CALIBRATION_RECORD] == before[CALIBRATION_RECORD] && flash[COPY_SPAN] == copy[..]);
+            part.expect("ours answers over USB", !update::who(&mut k)?.is_empty());
+            let peak = self.sounds(&mut k)?;
+            part.expect(format!("a key sounds, peak {peak}"), peak > HEARD_ABOVE);
+            Ok::<(), String>(())
+        })();
+        part.ends(end);
+        part
+    }
+
     fn without_the_mark(&self, l: &Loss) -> Part {
-        let mut part = Part::new(format!("V016 without its mark, {}, {}", if l.owner { "another firmware's data there" } else { "nothing there" }, bootloader(l.foreign)));
+        let mut part = Part::new(format!("V016 without its mark, {}, {}", if l.owner { "another firmware's data there" } else { "nothing there" }, self.bootloader(l.foreign)));
         let end = (|| {
             let mut before = self.calibrated(STOCK, l.foreign)?;
             before[FIRST_STARTED].fill(0xFF);
@@ -389,7 +462,7 @@ impl Bench {
             let erased = |flash: &[u8], span: Span| flash[span].iter().all(|b| *b == 0xFF);
             let kept = once[CALIBRATION_RECORD] == before[CALIBRATION_RECORD];
             part.fact("calibration", if kept { "kept" } else if erased(&once, CALIBRATION_RECORD) { "erased" } else { "replaced" });
-            part.fact("pairing", if erased(&once, KEYBOARD_NUMBER..KEYBOARD_NUMBER + 10) { "erased" } else { "kept" });
+            part.fact("pairing", if erased(&once, ADDRESS_AND_SUM) { "erased" } else { "kept" });
             part.fact("sectors_erased_or_changed", sectors(changed_in(DATA_OF_V016, &before, &once)));
             part.fact("whole_block_empty", erased(&once, ERASED_WITHOUT_THE_MARK));
             let twice = self.boots("second start", STOCK, &once, l.foreign, &mut part)?;
@@ -400,8 +473,47 @@ impl Bench {
         part
     }
 
+    fn detour(&self, d: &Detour) -> (Part, Vec<Installed>) {
+        let via = self.all[d.via].name;
+        let mut part = Part::new(format!("V016 to {via} to ours and restored, {}", self.bootloader(d.foreign)));
+        let mut all = vec![];
+        let end = (|| {
+            let before = self.calibrated(STOCK, d.foreign)?;
+            let home = self.boots("V016", STOCK, &before, d.foreign, &mut part)?;
+            let there = self.install(STOCK, &home, d.via, d.foreign, &mut part)?.ok_or(format!("V016 refuses {via}"))?;
+            let visited = self.boots(via, d.via, &there.after, d.foreign, &mut part)?;
+            all.push(there);
+            let ours = self.install(d.via, &visited, OURS, d.foreign, &mut part)?.ok_or(format!("{via} refuses ours"))?;
+            let running = self.boots("ours", OURS, &ours.after, d.foreign, &mut part)?;
+            all.push(ours);
+            part.fact("data_of_v016_changed_on_the_way", sectors(changed_in(DATA_OF_V016, &home, &running)));
+            part.expect("pairing and calibration come through the whole way", running[PAIRING_AND_CALIBRATION] == home[PAIRING_AND_CALIBRATION]);
+
+            let mut program_only = running.clone();
+            program_only[PROGRAM_AND_SETTINGS].copy_from_slice(&home[PROGRAM_AND_SETTINGS]);
+            let mut without_a_restore = Part::new("");
+            match self.boots("V016 without a restore", STOCK, &program_only, d.foreign, &mut without_a_restore) {
+                Ok(after) => {
+                    part.fact("without_a_restore_it_lives", without_a_restore.right());
+                    part.fact("without_a_restore_calibration_kept", after[CALIBRATION_RECORD] == home[CALIBRATION_RECORD]);
+                    part.fact("without_a_restore_other_data", sectors(changed_in(DATA_OF_V016, &home, &after)));
+                }
+                Err(why) => part.fact("without_a_restore", why),
+            }
+
+            let mut restored = running;
+            restored[RESTORED].copy_from_slice(&home[RESTORED]);
+            for start in ["first start after the restore", "second start after the restore"] { restored = self.boots(start, STOCK, &restored, d.foreign, &mut part)?; }
+            let other: Vec<usize> = BACK_AFTER_A_RESTORE.into_iter().flat_map(|span| changed_in(span, &home, &restored)).collect();
+            part.expect(format!("the restore brings bootloader, pairing, calibration, data and sounds back {}", sectors(other.clone())), other.is_empty());
+            Ok::<(), String>(())
+        })();
+        part.ends(end);
+        (part, all)
+    }
+
     fn travel(&self, j: &Journey, ours_running: Option<&[u8]>) -> (Part, Vec<Installed>) {
-        let mut part = Part::new(format!("{} to {}{}, {}", self.all[j.from].name, self.all[j.to].name, if j.back { " and back" } else { "" }, bootloader(j.foreign)));
+        let mut part = Part::new(format!("{} to {}{}, {}", self.all[j.from].name, self.all[j.to].name, if j.back { " and back" } else { "" }, self.bootloader(j.foreign)));
         let mut all = vec![];
         let end = (|| {
             let flash = match ours_running { Some(flash) if j.from == OURS => flash.to_vec(), _ => self.calibrated(j.from, j.foreign)? };
@@ -436,8 +548,6 @@ impl Bench {
     }
 }
 
-fn bootloader(foreign: bool) -> &'static str { if foreign { "another bootloader (its calibration guard rebuilt)" } else { "the maker's bootloader" } }
-
 fn failed<T>(title: &str, why: String, rest: T) -> (Part, T) {
     let mut part = Part::new(title);
     part.expect(why, false);
@@ -449,7 +559,8 @@ fn installs(order: &Order, folder: &str) -> Result<Vec<Part>, String> {
     let kept = |name, original: &Original| Ok::<_, String>(Named { name, package: package_from(folder, original)? });
     let mut bench = Bench { setup: Setup { chip: Some(CHIP_EVERY_FIRMWARE_KNOWS), ..order.setup }, lived_in: vec![], all: [Named { name: "ours", package: order.build.package.clone() }, kept("V016", &V016)?, kept("SMK-dee", &DEE)?, kept("Melodee", &MELODEE)?] };
     for (which, named) in bench.all.iter().enumerate() { bench.fresh(which).map_err(|why| format!("{}: {why}", named.name))?; }
-    bench.lived_in = bench.after_a_first_start_of_v016()?;
+    let (lived_in, first) = bench.after_a_first_start_of_v016()?;
+    bench.lived_in = lived_in;
     let losses: Vec<Loss> = [false, true].into_iter().flat_map(|foreign| [false, true].map(|owner| Loss { owner, foreign })).collect();
     let lost = crew::each(order.players, &losses, |l| bench.without_the_mark(l));
     let begun: Vec<Beginning> = crew::each(order.players, &[false, true], |foreign| bench.begin(*foreign)).into_iter().map(|b| b.unwrap_or_else(|why| {
@@ -463,13 +574,16 @@ fn installs(order: &Order, folder: &str) -> Result<Vec<Part>, String> {
             .chain(others.map(move |from| Journey { foreign, from, to: STOCK, back: false }))
     }).collect();
     let travelled = crew::each(order.players, &journeys, |j| bench.travel(j, begun[j.foreign as usize].running.as_deref()));
-    let mut parts: Vec<Part> = lost.into_iter().map(|p| p.unwrap_or_else(|why| failed("V016 without its mark", why, ()).0)).collect();
+    let mut parts: Vec<Part> = std::iter::once(first).chain(lost.into_iter().map(|p| p.unwrap_or_else(|why| failed("V016 without its mark", why, ()).0))).collect();
     let mut all = vec![];
+    let detours: Vec<Detour> = [false, true].into_iter().flat_map(|foreign| (STOCK + 1..bench.all.len()).map(move |via| Detour { via, foreign })).collect();
+    let detoured = crew::each(order.players, &detours, |d| bench.detour(d));
     for b in begun {
         parts.push(b.part);
         all.extend(b.installed);
     }
-    for t in travelled {
+    if order.setup.bootloader.is_some() { parts.push(bench.in_one_keyboard()); }
+    for t in travelled.into_iter().chain(detoured) {
         let (part, done) = t.unwrap_or_else(|why| failed("an installation", why, vec![]));
         parts.push(part);
         all.extend(done);

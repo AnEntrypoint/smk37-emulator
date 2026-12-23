@@ -2,12 +2,17 @@ use crate::builds::Build;
 use crate::keyboard::{Keyboard, Setup};
 use serde_json::{json, Value};
 
-const PARTS: [&str; 8] = ["lead", "stab", "pad", "bass", "drums", "waiting", "mix", "whole"];
+const PARTS: [&str; 11] = ["lead", "stab", "pad", "bass", "drums", "waiting", "mix", "whole", "hands", "effects", "far"];
+const WITHOUT_HANDS: usize = 8;
+const WITHOUT_FAR: usize = 10;
+const JOBS: [&str; 6] = ["lead", "stab", "pad", "bass", "drums", "effects"];
+const LOOK_US: u64 = 50;
+const BLOCK_US: f64 = 32.0 * 1e6 / (24e6 / 544.0);
+pub const MOST_SHARE: f64 = 0.5;
 const FULL: [&[u8]; 5] = [&[36, 43], &[60, 67], &[60, 63, 67, 70], &[48, 55, 60, 63, 67], &[36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]];
 const USUAL: [&[u8]; 5] = [&[36], &[], &[60, 63, 67], &[], &[36, 42, 46]];
 const CHANGED_CONTROLS: [u8; 4] = [91, 93, 71, 75];
 const TIMER_TICKS_A_MICROSECOND: f64 = 24.0;
-const WORDS: u32 = 17;
 const BEATS: usize = 16;
 
 struct Set { name: &'static str, notes: [&'static [u8]; 5], drums: usize, shift_ms: u64 }
@@ -18,14 +23,63 @@ const SETS: [Set; 4] = [
     Set { name: "everything, 12 drums, 3 ms later", notes: FULL, drums: 12, shift_ms: 3 },
 ];
 
-fn one(build: &Build, set: &Set) -> Result<Value, String> {
-    let cost = build.symbol("instrument_cost").ok_or_else(|| format!("{} does not count its time: no \"instrument_cost\"", build.name))?;
+struct Costs { at: u32, count: usize }
+
+impl Costs {
+    fn of(build: &Build) -> Result<Costs, String> {
+        let nothing = || format!("{} does not count its time: no \"instrument_cost\"", build.name);
+        let (at, bytes) = (build.symbol("instrument_cost").ok_or_else(nothing)?, build.size_of("instrument_cost").ok_or_else(nothing)?);
+        let count = (bytes as usize / 4).saturating_sub(1) / 2;
+        if ![WITHOUT_HANDS, WITHOUT_FAR, PARTS.len()].contains(&count) || bytes as usize != 4 * (1 + 2 * count) { return Err(format!("\"instrument_cost\" of {} has {bytes} bytes: smk37 load does not know these parts", build.name)); }
+        Ok(Costs { at, count })
+    }
+    fn names(&self) -> &'static [&'static str] { &PARTS[..self.count] }
+    fn blocks(&self, k: &mut Keyboard) -> u32 { k.word(self.at) }
+    fn most(&self, k: &mut Keyboard, i: usize) -> u32 { k.word(self.at + 4 * (1 + i) as u32) }
+    fn sums(&self, k: &mut Keyboard) -> Vec<u32> { (0..self.count).map(|i| k.word(self.at + 4 * (1 + self.count + i) as u32)).collect() }
+    fn clear(&self, k: &mut Keyboard) { for i in 0..4 * (1 + 2 * self.count) as u32 { fm1_core::Bus::write8(&mut k.m.soc, self.at + i, 0); } }
+}
+
+fn busy_us(names: &[&str], ticks: &[u32]) -> (f64, Option<f64>) {
+    let of = |name: &str| names.iter().position(|n| *n == name).map(|i| ticks[i] as f64 / TIMER_TICKS_A_MICROSECOND);
+    let (whole, waiting) = (of("whole").unwrap_or(0.0), of("waiting").unwrap_or(0.0));
+    let near = whole - waiting;
+    let far = of("far").or_else(|| {
+        let jobs: f64 = JOBS.iter().filter_map(|job| of(job)).sum();
+        Some((jobs - (near - of("hands")? - of("mix").unwrap_or(0.0))).max(0.0))
+    });
+    (near, far)
+}
+
+const LONGEST: [(&str, &str); 3] = [("whole_us", "whole block"), ("core_0_us", "core 0"), ("core_1_us", "core 1")];
+
+#[derive(Default)]
+struct Longest { near: f64, far: Option<f64>, blocks: u32, sums: Vec<u32> }
+
+impl Longest {
+    fn look(&mut self, k: &mut Keyboard, costs: &Costs) {
+        let blocks = costs.blocks(k);
+        if blocks == self.blocks { return; }
+        let sums = costs.sums(k);
+        if blocks == self.blocks + 1 {
+            let ticks: Vec<u32> = sums.iter().zip(&self.sums).map(|(now, then)| now.wrapping_sub(*then)).collect();
+            let (near, far) = busy_us(costs.names(), &ticks);
+            self.near = self.near.max(near);
+            self.far = far.map(|v| v.max(self.far.unwrap_or(0.0)));
+        }
+        (self.blocks, self.sums) = (blocks, sums);
+    }
+}
+
+fn one(build: &Build, set: &Set, setup: Setup) -> Result<Value, String> {
+    let costs = Costs::of(build)?;
     let late = build.symbol("smk_sound").map(|at| at + 4);
-    let mut k = Keyboard::on(&build.package, None, Setup::strict(true))?;
+    let mut k = Keyboard::on(&build.package, None, setup)?;
     k.wait(2500 + set.shift_ms);
     for channel in 0..5u8 { for control in CHANGED_CONTROLS { k.send(&[0xB0 | channel, control, 90]); } }
     k.wait(200);
-    for i in 0..WORDS * 4 { fm1_core::Bus::write8(&mut k.m.soc, cost + i, 0); }
+    costs.clear(&mut k);
+    let mut longest = Longest { sums: vec![0; costs.count], ..Longest::default() };
     let (starved, late_before) = (k.starved(), late.map(|at| k.word(at)));
     k.forget();
     for beat in 0..BEATS {
@@ -35,28 +89,87 @@ fn one(build: &Build, set: &Set) -> Result<Value, String> {
                 k.send(&[0x90 | part as u8, note, 110 - (beat % 4) as u8]);
             }
         }
-        k.wait(180);
+        let until = k.microseconds() + 180_000;
+        while k.microseconds() < until { k.run_until((k.microseconds() + LOOK_US).min(until))?; longest.look(&mut k, &costs); }
     }
-    let blocks = k.word(cost);
-    let parts: serde_json::Map<String, Value> = PARTS.iter().enumerate().map(|(i, name)| {
-        let (most, sum) = (k.word(cost + 4 + 4 * i as u32), k.word(cost + 36 + 4 * i as u32));
+    let blocks = costs.blocks(&mut k);
+    let sums = costs.sums(&mut k);
+    let parts: serde_json::Map<String, Value> = costs.names().iter().enumerate().map(|(i, name)| {
+        let (most, sum) = (costs.most(&mut k, i), sums[i]);
         (name.to_string(), json!({"mean_us": sum as f64 / TIMER_TICKS_A_MICROSECOND / blocks.max(1) as f64, "most_us": most as f64 / TIMER_TICKS_A_MICROSECOND}))
     }).collect();
-    Ok(json!({"set": set.name, "blocks": blocks, "missed": k.starved() - starved, "late": late.map(|at| k.word(at) - late_before.unwrap_or(0)), "loudest": k.loudest(), "parts": parts}))
+    let parts_whole = parts["whole"]["most_us"].clone();
+    Ok(json!({"set": set.name, "blocks": blocks, "missed": k.starved() - starved, "late": late.map(|at| k.word(at) - late_before.unwrap_or(0)), "loudest": k.loudest(), "parts": parts, "whole_us": (blocks > 0).then(|| parts_whole), "core_0_us": (blocks > 0).then_some(longest.near), "core_1_us": longest.far, "core_1_is": if costs.count == PARTS.len() { "measured" } else { "worked out" }}))
 }
 
-pub fn measure(build: &Build) -> Result<Vec<Value>, String> {
+pub fn measure(build: &Build, bootloader: Option<&'static [u8]>) -> Result<Vec<Value>, String> {
+    let setup = Setup { bootloader, ..Setup::strict(true) };
     std::thread::scope(|s| {
-        let all: Vec<_> = SETS.iter().map(|set| s.spawn(move || one(build, set))).collect();
+        let all: Vec<_> = SETS.iter().map(|set| s.spawn(move || one(build, set, setup))).collect();
         all.into_iter().map(|t| t.join().unwrap_or_else(|why| Err(crate::reason(why)))).collect()
     })
 }
 
-pub fn as_text(sets: &[Value]) -> String {
+pub fn against(set: &Value, limit_us: f64) -> Vec<String> {
+    let mut why = vec![];
+    if set["blocks"].as_u64().unwrap_or(0) == 0 { why.push("no block was counted".to_string()); }
+    for (count, what) in [("missed", "blocks missed"), ("late", "blocks late")] {
+        if let Some(n) = set[count].as_u64().filter(|n| *n > 0) { why.push(format!("{n} {what}")); }
+    }
+    for (time, what) in LONGEST {
+        match set[time].as_f64() {
+            None => why.push(format!("{what} not counted")),
+            Some(us) if us > limit_us => why.push(format!("{what} over {limit_us:.0} us")),
+            _ => {}
+        }
+    }
+    why
+}
+pub fn fits(set: &Value, limit_us: f64) -> bool { against(set, limit_us).is_empty() }
+pub fn usual_limit_us() -> f64 { BLOCK_US * MOST_SHARE }
+
+pub fn as_text(sets: &[Value], limit_us: f64) -> String {
     let mut out = String::new();
     for set in sets {
         out += &format!("{}: {} blocks, {} missed, loudest {}\n", set["set"].as_str().unwrap_or(""), set["blocks"], set["missed"], set["loudest"]);
-        for part in PARTS { out += &format!("  {part:8} mean {:6.0} us, most {:6.0} us\n", set["parts"][part]["mean_us"].as_f64().unwrap_or(0.0), set["parts"][part]["most_us"].as_f64().unwrap_or(0.0)); }
+        let core = |name: &str| set[name].as_f64().map_or("not counted".to_string(), |us| format!("{us:.0} us ({:.0} %)", us * 100.0 / BLOCK_US));
+        let why = against(set, limit_us);
+        out += &format!("  longest: whole {}, core 0 without waiting {}, core 1 {} ({}): {}\n", core("whole_us"), core("core_0_us"), core("core_1_us"), set["core_1_is"].as_str().unwrap_or(""), if why.is_empty() { format!("within {limit_us:.0} us") } else { format!("WRONG: {}", why.join(", ")) });
+        for part in PARTS.iter().filter(|part| !set["parts"][**part].is_null()) { out += &format!("  {part:8} mean {:6.0} us, most {:6.0} us\n", set["parts"][part]["mean_us"].as_f64().unwrap_or(0.0), set["parts"][part]["most_us"].as_f64().unwrap_or(0.0)); }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ticks(us: &[u32]) -> Vec<u32> { us.iter().map(|v| v * TIMER_TICKS_A_MICROSECOND as u32).collect() }
+
+    #[test]
+    fn each_core_has_its_own_busy_time() {
+        let us = ticks(&[40, 60, 100, 50, 80, 30, 25, 300, 15, 90, 190]);
+        assert_eq!(busy_us(&PARTS, &us), (270.0, Some(190.0)));
+        assert_eq!(busy_us(&PARTS[..WITHOUT_FAR], &us[..WITHOUT_FAR]), (270.0, Some(190.0)));
+        assert_eq!(busy_us(&PARTS[..WITHOUT_HANDS], &us[..WITHOUT_HANDS]), (270.0, None));
+    }
+
+    #[test]
+    fn half_a_block_is_the_most_for_either_core() {
+        assert!((usual_limit_us() - 362.7).abs() < 0.1);
+        for (whole, near, far, right) in [(360.0, 360.0, 360.0, true), (365.0, 365.0, 100.0, false), (365.0, 100.0, 365.0, false), (550.0, 350.0, 200.0, false)] {
+            assert_eq!(fits(&json!({"blocks": 9, "missed": 0, "late": 0, "whole_us": whole, "core_0_us": near, "core_1_us": far}), usual_limit_us()), right);
+        }
+    }
+
+    #[test]
+    fn what_was_not_counted_or_not_played_is_never_within() {
+        let good = json!({"blocks": 9, "missed": 0, "late": 0, "whole_us": 200.0, "core_0_us": 150.0, "core_1_us": 120.0});
+        assert!(fits(&good, usual_limit_us()));
+        for (name, value) in [("core_0_us", Value::Null), ("core_1_us", Value::Null), ("whole_us", Value::Null), ("blocks", json!(0)), ("missed", json!(1)), ("late", json!(1))] {
+            let mut set = good.clone();
+            set[name] = value;
+            assert!(!fits(&set, usual_limit_us()), "{name}");
+        }
+    }
 }

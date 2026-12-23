@@ -1,3 +1,4 @@
+use crate::boot;
 use crate::examine::Examination;
 use fm1_core::Bus;
 use fm1_soc::machine::{Machine, Options};
@@ -67,6 +68,7 @@ pub struct Setup {
     pub battery: bool,
     pub examine: Option<&'static Examination>,
     pub chip: Option<[u8; 3]>,
+    pub bootloader: Option<&'static [u8]>,
 }
 
 pub struct Handover { pub image: Vec<u8>, pub kept: Vec<u8>, pub stream_end: u32 }
@@ -90,6 +92,7 @@ pub struct Keyboard {
     flash_operations: u32,
     flash_was: Vec<u8>,
     examine: Option<&'static Examination>,
+    starts_through_the_bootloader: Option<u32>,
 }
 
 impl Drop for Keyboard {
@@ -99,19 +102,21 @@ impl Drop for Keyboard {
 impl Keyboard {
     fn around(m: Machine) -> Keyboard {
         let (flash_operations, flash_was, flash_seen) = (m.soc.flash.ops, m.soc.flash.mem.clone(), m.soc.flash.revision);
-        Keyboard { m, heard: vec![], jack_heard: vec![], radio_heard: vec![], writes: vec![], touched: BTreeSet::new(), usb_empty_at: vec![], sound_from: 0, guarded: vec![], flash_seen, flash_operations, flash_was, examine: None }
+        Keyboard { m, heard: vec![], jack_heard: vec![], radio_heard: vec![], writes: vec![], touched: BTreeSet::new(), usb_empty_at: vec![], sound_from: 0, guarded: vec![], flash_seen, flash_operations, flash_was, examine: None, starts_through_the_bootloader: None }
     }
 
     pub fn on(package: &[u8], flash: Option<&[u8]>, setup: Setup) -> Result<Keyboard, String> {
         let mut m = Machine::from_package(package, None, &setup.options())?;
         m.soc.flash.jedec = setup.chip.unwrap_or(CHIP);
         if let Some(image) = flash { m.soc.restore_flash(image); }
+        if let Some(container) = setup.bootloader { boot::install(&mut m, container)?; }
         m.soc.make_real(setup.reality, setup.flash_times);
         if !setup.battery { m.soc.usb_plug(); }
         if setup.radio { m.soc.radio_on(); }
         if let Some(e) = setup.examine { e.begin(&mut m, package); }
         let mut k = Keyboard::around(m);
         k.examine = setup.examine;
+        k.starts_through_the_bootloader = setup.bootloader.map(|_| 0);
         Ok(k)
     }
 
@@ -149,11 +154,19 @@ impl Keyboard {
     pub fn run_until(&mut self, until_us: u64) -> Result<(), String> {
         while self.microseconds() < until_us {
             self.m.run(INSTRUCTIONS_A_LOOK).map_err(|why| format!("the keyboard halted at {} us: {why}", self.microseconds()))?;
+            self.leave_the_rom()?;
             self.collect();
         }
         Ok(())
     }
 
+    fn leave_the_rom(&mut self) -> Result<(), String> {
+        let Some(starts) = self.starts_through_the_bootloader else { return Ok(()) };
+        if starts > self.m.soc.resets || !boot::rom_waits(&self.m) { return Ok(()); }
+        self.starts_through_the_bootloader = Some(self.m.soc.resets + 1);
+        boot::start(&mut self.m).map_err(|why| format!("the ROM starts nothing at {} us: {why}", self.microseconds()))
+    }
+    pub fn has_its_own_bootloader(&self) -> bool { self.starts_through_the_bootloader.is_some() }
     pub fn wait(&mut self, ms: u64) {
         if let Err(why) = self.run_until(self.microseconds() + ms * 1000) { panic!("{why}"); }
     }
