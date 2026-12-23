@@ -1210,7 +1210,8 @@ impl Periph {
                             self.next_due = 0;
                         } else {
                             let ch = (v >> 8) & 0xf;
-                            self.adc_sample = self.smk.reality.noisy(self.row_reading(ch).unwrap_or(self.adc_value[ch as usize]), self.cycles, ch as u64);
+                            let level = self.row_reading(ch).unwrap_or(self.adc_value[ch as usize]);
+                            self.adc_sample = self.smk.reality.noisy(level, self.cycles, ch as u64);
                             self.adc_done = true;
                             if self.adc_irq != (v & 0x20 != 0) {
                                 self.next_due = 0;
