@@ -179,6 +179,7 @@ const RES_AT: usize = 0x14;
 const RES_LO: usize = 0x97000;
 const RES_HI: usize = 0xE0000;
 const RES_MELODEE: usize = 0xCB000;
+const RES_MELODEE_SMK37: usize = 0x9F000;
 const MAGIC_MELODEE: u32 = 0x3153_524d; // "MRS1"
 const MAGIC_BASE: u32 = 0x3153_4552; // "RES1"
 
@@ -208,6 +209,7 @@ fn resources_n(file: &[u8], blocks: usize) -> Option<(usize, Vec<u8>)> {
         return None;
     }
     let base = match u32le(data, 0) {
+        MAGIC_MELODEE if crate::Board::of_identity(&container(file).1) == crate::Board::Smk37 => RES_MELODEE_SMK37,
         MAGIC_MELODEE => RES_MELODEE,
         MAGIC_BASE => u32le(e, RES_AT) as usize,
         _ => return None,

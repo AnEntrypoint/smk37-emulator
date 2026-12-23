@@ -335,12 +335,8 @@ mod part_tests {
         assert_eq!(soc.flash.jedec, [0xeb, 0x60, 0x14], "the SMK-37 Pro's own part");
     }
 
-    /// A page program programs every byte it is sent, onwards from its address: past the end of
-    /// its 256-byte page into the next (the chip itself wraps within the page and keeps the last
-    /// 256 it was sent: not modelled), and past the end of the chip on from its start. The bytes
-    /// held for a command are the chip's size at most: what it sends past that is not kept.
     #[test]
-    fn a_page_program_programs_every_byte_up_to_the_chips_size() {
+    fn a_page_program_stays_in_its_page_and_keeps_the_last_bytes_sent() {
         use super::{SpiFlash, FLASH_SIZE, SPI0_BASE};
         let cmd = |f: &mut SpiFlash, head: &[u8], data: &[u8]| {
             f.set_cs(true);
@@ -359,25 +355,39 @@ mod part_tests {
         let page: Vec<u8> = (0..=255).collect();
         program(&mut f, 0xf1000, &page);
         assert_eq!(&f.mem[0xf1000..0xf1100], &page[..]);
-        // 300 bytes from 16 below a page's end: on into the next page and the one after, in order
         let long: Vec<u8> = (0..300u32).map(|i| (i * 7 + 1) as u8).collect();
         program(&mut f, 0xf00f0, &long);
-        assert_eq!(&f.mem[0xf00f0..0xf00f0 + 300], &long[..]);
-        assert!(f.mem[0xf0000..0xf00f0].iter().all(|&b| b == 0xff), "nothing wrapped to the page's start");
-        assert_eq!(f.changed, Some((0xf00f0, 0xf00f0 + 300)));
-        // 32 bytes from 16 below the chip's end: the last 16 on from its start (the range the XIP
-        // window is told of stops at the chip's end)
+        let mut wrapped = [0u8; 256];
+        for (i, b) in long.iter().enumerate() { wrapped[(0xf0 + i) & 0xff] = *b; }
+        assert_eq!(f.mem[0xf0000..0xf0100], wrapped);
+        assert!(f.mem[0xf0100..0xf0200].iter().all(|&b| b == 0xff));
+        assert_eq!(f.changed, Some((0xf0000, 0xf0100)));
         program(&mut f, 0xffff0, &long[..32]);
-        assert_eq!((&f.mem[0xffff0..], &f.mem[..16]), (&long[..16], &long[16..32]));
-        assert_eq!(f.changed, Some((0xffff0, FLASH_SIZE)));
-        // more than the chip holds, from its start: the chip's size of 0xF0 is programmed, over
-        // what is there (bits only go to 0); the 5000 bytes of 0x0F after them are not kept, which
-        // would have gone on from the start again and cleared its first 5000 bytes
-        let mut f = SpiFlash::new();
-        f.cut_at = None;
-        program(&mut f, 0, &[vec![0xf0; FLASH_SIZE], vec![0x0f; 5000]].concat());
-        assert!(f.mem.iter().all(|&b| b == 0xf0));
-        assert!(f.pending_prog.capacity() <= 2 * FLASH_SIZE, "nor held");
-        assert_eq!((f.ops, f.revision), (1, 1));
+        assert_eq!((&f.mem[0xffff0..], &f.mem[0xfff00..0xfff10]), (&long[..16], &long[16..32]));
+        assert!(f.mem[..16].iter().all(|&b| b == 0xff));
+    }
+
+    #[test]
+    fn a_busy_chip_says_so_and_refuses_what_it_is_told() {
+        let mut f = super::SpiFlash::new();
+        (f.con, f.cut_at, f.times) = (0x1000, None, Some(super::FlashTimes::TYPICAL));
+        let command = |f: &mut super::SpiFlash, bytes: &[u8]| -> u32 {
+            f.set_cs(true);
+            for &b in bytes { f.write(super::SPI0_BASE + 8, b as u32); }
+            f.set_cs(false);
+            f.buf
+        };
+        command(&mut f, &[0x06]);
+        command(&mut f, &[0x02, 0, 0, 0, 0x12]);
+        assert_eq!(command(&mut f, &[0x05, 0]) & 1, 1);
+        command(&mut f, &[0x06]);
+        command(&mut f, &[0x20, 0, 0, 0]);
+        assert_eq!((f.mem[0], f.refused_while_busy), (0x12, 2));
+        f.now = f.hz * 601 / 1_000_000;
+        assert_eq!(command(&mut f, &[0x05, 0]) & 1, 0);
+        command(&mut f, &[0x06]);
+        command(&mut f, &[0x20, 0, 0, 0]);
+        assert_eq!(f.mem[0], 0xff);
+        assert_eq!(command(&mut f, &[0x05, 0]) & 1, 1);
     }
 }
