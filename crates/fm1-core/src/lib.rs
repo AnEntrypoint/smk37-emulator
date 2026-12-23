@@ -21,6 +21,7 @@ use fm1_isa::{DecodeError, Instruction};
 /// not silently widen into a word read of a peripheral register.
 #[cfg(native_jit)]
 mod jit;
+pub mod timing;
 mod pi32v2_exec;
 #[cfg(all(native_jit, target_arch = "aarch64"))]
 mod jit_a64;
@@ -374,6 +375,7 @@ pub struct Cpu {
     /// clock in eighths of a cycle (fm1-live's FM1_STRICT: the interpreter only; compiled code
     /// still counts one tick an instruction)
     pub cost_model: bool,
+    pub timing: timing::Timing,
     /// Executed instructions by ISA form (`IsaEntry::syntax`), counted by `step` (fm1-live's
     /// FM1_ISA_HIST, with FM1_NO_BLOCKS: what a firmware runs, not only what its image holds)
     pub isa_hist: Option<Box<std::collections::HashMap<&'static str, u64>>>,
@@ -1038,7 +1040,7 @@ impl Cpu {
                     n += 1;
                     if COST {
                         let at = next_pc - op.len as u32;
-                        bus.add_ticks((op_cost8(&op.fast, op.len, pc != next_pc, pc < at) - 1) as u64);
+                        bus.add_ticks(self.timing.known(&op.fast, op.len, pc != next_pc, pc < at, op.glue));
                     }
                 } else {
                     sync!();
@@ -1055,20 +1057,20 @@ impl Cpu {
                         // as `step` charges them; each has had its one tick)
                         let at = next_pc - op.len as u32;
                         let k = (r & 3).max(1);
-                        let c = match op.fast {
+                        let more = match op.fast {
                             Fast::Swap { idx } => {
                                 let (head, tail, hlen) = self.swaps[idx as usize];
                                 let mid = at + hlen as u32;
                                 if k >= 2 {
                                     bus.fetch_cost(mid);
-                                    op_cost8(&head, hlen, false, false) + op_cost8(&tail, op.len - hlen, pc != next_pc, pc < mid)
+                                    self.timing.known(&head, hlen, false, false, true) + self.timing.known(&tail, op.len - hlen, pc != next_pc, pc < mid, false)
                                 } else {
-                                    op_cost8(&head, hlen, pc != mid, pc < at)
+                                    self.timing.known(&head, hlen, pc != mid, pc < at, true)
                                 }
                             }
-                            f => op_cost8(&f, op.len, pc != next_pc, pc < at),
+                            f => self.timing.known(&f, op.len, pc != next_pc, pc < at, op.pair_head),
                         };
-                        bus.add_ticks(c.saturating_sub(k) as u64);
+                        bus.add_ticks(more);
                     }
                     careful = r & 4 != 0;
                     if r & 8 != 0 {
@@ -1645,17 +1647,17 @@ impl Cpu {
         }
         let pc = self.pc;
         let slot = self.fetch(bus)?;
-        let (fast, len) = (self.icache[slot].fast, self.icache[slot].len);
+        let (fast, len, heads_a_pair) = (self.icache[slot].fast, self.icache[slot].len, self.icache[slot].pair_head);
         let named = self.icache_x[slot].map(|x| (x.entry.name, x.win));
         bus.fetch_cost(pc);
         self.step_one(bus)?;
         let taken = self.pc != pc + len as u32;
-        let c = match (fast, named) {
-            (Some(f), _) => op_cost8(&f, len, taken, self.pc < pc),
-            (None, Some((name, raw))) => named_cost8(name, raw, taken),
-            (None, None) => if taken { 42 } else { 8 },
+        let more = match (fast, named) {
+            (Some(f), _) => self.timing.known(&f, len, taken, self.pc < pc, heads_a_pair),
+            (None, Some((name, raw))) => self.timing.unknown(named_cost8(name, raw, taken), heads_a_pair),
+            (None, None) => self.timing.unknown(if taken { 42 } else { 8 }, heads_a_pair),
         };
-        bus.add_ticks(c.saturating_sub(1) as u64);
+        bus.add_ticks(more);
         Ok(())
     }
 
