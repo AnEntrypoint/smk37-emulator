@@ -7,7 +7,7 @@ pub fn way(address: &str, interval: u16) -> Way { Way { address: address.into(),
 
 pub fn meet(mut k: Keyboard, way: Way, seconds: u64) -> Result<(), String> {
     k.wait(3000);
-    k.bluetooth_visible()?;
+    made_visible(&mut k);
     let mut session = Session::new(k, Some(way));
     let began = std::time::Instant::now();
     while !session.linked() {
@@ -41,10 +41,16 @@ pub fn meet(mut k: Keyboard, way: Way, seconds: u64) -> Result<(), String> {
     Ok(())
 }
 
+fn made_visible(k: &mut Keyboard) {
+    match k.bluetooth_visible() {
+        Ok(answer) => println!("Bluetooth command answered {answer:02x?}"),
+        Err(_) => println!("the firmware takes no Bluetooth command, so it has to advertise by itself"),
+    }
+}
+
 pub fn probe(mut k: Keyboard) -> Result<(), String> {
     k.wait(5000);
-    let answer = k.bluetooth_visible()?;
-    println!("Bluetooth command answered {answer:02x?}");
+    made_visible(&mut k);
     k.m.soc.radio.central.connect(9, 247);
     let mut told = 0;
     for _ in 0..60 {
