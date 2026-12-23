@@ -75,7 +75,7 @@ impl Part {
         json!({
             "title": self.title, "right": self.right(), "facts": self.facts.iter().map(|(n, v)| (n.to_string(), v.clone())).collect::<Map<_, _>>(),
             "checks": self.checks.iter().map(|(what, right)| json!({"what": what, "right": right})).collect::<Vec<_>>(),
-            "writes": self.writes.iter().map(|(who, all)| (who.to_string(), json!(all))).collect::<Map<_, _>>(),
+            "writes": self.writes.iter().map(|(who, all)| json!({"by": who, "stretches": all})).collect::<Vec<_>>(),
         })
     }
     fn as_text(&self) -> String {
@@ -322,7 +322,7 @@ impl Bench {
             part.expect(format!("{} installs again", self.all[j.from].name), back.is_some());
             if let Some(done) = &back { self.boots(&format!("{} after {}", self.all[j.from].name, self.all[j.to].name), j.from, &done.after, &mut part)?; }
             all.extend(back);
-            Ok(())
+            Ok::<(), String>(())
         })();
         part.ends(end);
         (part, all)

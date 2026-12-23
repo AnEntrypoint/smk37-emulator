@@ -67,7 +67,7 @@ fn request(bytes: &[u8]) -> Option<Request> {
 }
 
 fn answer(request: &Request, stream: &[u8]) -> Vec<u8> {
-    let mut body = [&[0][..], &request.head].concat();
+    let mut body = [&[0u8][..], &request.head].concat();
     if request.at >= WORDS_FOR_THE_UPDATER_FROM { body.extend(b"success\0".iter().cycle().take(request.length)); }
     else { body.extend((0..request.length).map(|i| stream.get(request.at as usize + i).copied().unwrap_or(0xFF))); }
     message(READ, &body)

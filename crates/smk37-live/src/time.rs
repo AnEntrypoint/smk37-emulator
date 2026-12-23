@@ -61,7 +61,7 @@ fn written_out(lines: &[Line], patterns: &HashMap<String, Pattern>, depth: usize
         if pattern.parameters.len() != w.len() - 2 { return Err(format!("line {n}: it takes {} values", pattern.parameters.len())); }
         if depth == DEEPEST_USE { return Err(format!("line {n}: it uses itself")); }
         let filled: Vec<Line> = pattern.lines.iter().map(|(n, line)| (*n, line.iter().map(|word| {
-            pattern.parameters.iter().position(|p| word.strip_prefix('$') == Some(p)).map_or_else(|| word.clone(), |i| w[i + 2].clone())
+            pattern.parameters.iter().position(|p| word.strip_prefix('$') == Some(p.as_str())).map_or_else(|| word.clone(), |i| w[i + 2].clone())
         }).collect())).collect();
         out.extend(written_out(&filled, patterns, depth + 1)?);
     }

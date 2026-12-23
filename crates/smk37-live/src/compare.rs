@@ -53,7 +53,7 @@ fn ppm(file: &[u8]) -> Result<Thing, String> {
 }
 
 fn understood(file: &[u8]) -> Option<Result<Thing, String>> {
-    if file.starts_with(b"RIFF") && file.get(8..12) == Some(b"WAVE") { return Some(wav(file)); }
+    if file.starts_with(b"RIFF") && file.get(8..12) == Some(&b"WAVE"[..]) { return Some(wav(file)); }
     if file.starts_with(b"\x89PNG") { return Some(unpng::read(file).map(|(width, height, dots)| Thing::Picture { width, height, dots })); }
     file.starts_with(b"P6").then(|| ppm(file))
 }
