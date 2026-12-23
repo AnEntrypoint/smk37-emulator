@@ -28,6 +28,8 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - run: cargo build --release --locked -p smk37-live
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: smk37-x86_64, path: target/release/smk37, retention-days: 14, if-no-files-found: error}
       - run: |
           mkdir "$RUNNER_TEMP/package"
           cd "$RUNNER_TEMP/package"

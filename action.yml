@@ -1,0 +1,11 @@
+name: SMK-37 emulator
+description: Puts the emulator beside the calling repository's checkout, at the place a path dependency expects it
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env: {HERE: '${{ github.action_path }}'}
+      run: |
+        beside="$(dirname "$GITHUB_WORKSPACE")/smk37-emulator"
+        rm -rf "$beside"
+        cp -r "$HERE" "$beside"
