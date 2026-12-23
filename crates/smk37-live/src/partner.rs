@@ -1,11 +1,16 @@
 use crate::keyboard::Keyboard;
 use crate::midi::LINK;
 
+pub enum Refusal { Wrong(String), NotHere(String) }
+
+impl From<String> for Refusal { fn from(why: String) -> Refusal { Refusal::Wrong(why) } }
+impl From<&str> for Refusal { fn from(why: &str) -> Refusal { Refusal::Wrong(why.into()) } }
+
 pub trait Partner {
     fn join(&mut self);
     fn hear(&mut self, k: &mut Keyboard, frame: &[u8]);
-    fn step(&mut self, k: &mut Keyboard, at: u64);
-    fn line(&mut self, k: &mut Keyboard, at: u64, words: &[String]) -> Result<u64, String>;
+    fn step(&mut self, k: &mut Keyboard, at: u64) -> Vec<Vec<u8>>;
+    fn line(&mut self, k: &mut Keyboard, at: u64, words: &[String]) -> Result<u64, Refusal>;
     fn keyboard_restarts(&mut self);
     fn top(&self) -> u64;
     fn by_radio(&self) -> bool { false }
@@ -53,15 +58,16 @@ impl Partner for StandIn {
         self.link(k, 1, &[0, 21, 1, count, 0]);
         if !ours { self.tell_states(k); self.tell_time(k); }
     }
-    fn step(&mut self, k: &mut Keyboard, at: u64) {
+    fn step(&mut self, k: &mut Keyboard, at: u64) -> Vec<Vec<u8>> {
         if at >= self.top { if let Some(pad) = self.closing.take() { self.loop_is(k, pad, 3); } }
-        let Some(bpm) = self.beats.filter(|_| self.on && self.asked && at >= self.told + 503) else { return };
+        let Some(bpm) = self.beats.filter(|_| self.on && self.asked && at >= self.told + 503) else { return vec![] };
         self.told = at;
         let beat = ((at - self.since) as f64 * bpm as f64 / 60000.0 * 1024.0) as u32 & 0x1FFFF;
         let three = |v: u32| [(v & 127) as u8, (v >> 7 & 127) as u8, (v >> 14 & 127) as u8];
         self.link(k, 0x17, &[three((bpm * 1000.0) as u32), three(beat)].concat());
+        vec![]
     }
-    fn line(&mut self, k: &mut Keyboard, at: u64, w: &[String]) -> Result<u64, String> {
+    fn line(&mut self, k: &mut Keyboard, at: u64, w: &[String]) -> Result<u64, Refusal> {
         match w[1].as_str() {
             "on" => { self.join(); Ok(1500) }
             "off" => { self.on = false; Ok(0) }

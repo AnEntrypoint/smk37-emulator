@@ -1,7 +1,7 @@
 use crate::hear::{at_places, cents, every, Sound, RATE};
 use crate::keyboard::*;
 use crate::midi::LINK;
-use crate::partner::Partner;
+use crate::partner::{Partner, Refusal};
 use crate::{builds::Build, picture, wav};
 use fm1_core::Bus;
 use fm1_soc::{smk, Action};
@@ -36,7 +36,6 @@ struct Player<'a> {
     starts: Vec<u64>,
     began: HashMap<String, u64>,
     partner: Box<dyn Partner>,
-    partners: &'a (dyn Fn() -> Box<dyn Partner> + Sync),
     heard: Vec<Vec<u8>>,
     looks: Vec<Look>,
     recordings: HashMap<String, Vec<Sound>>,
@@ -48,6 +47,8 @@ struct Player<'a> {
     lights: Vec<(String, u64, u64)>,
     problems: Vec<Problem>,
 }
+
+struct NotHere(String);
 
 pub struct Problem { at: u64, text: String }
 
@@ -98,7 +99,7 @@ fn dial_index(name: &str) -> usize { name[1..].parse::<usize>().unwrap() - 1 + i
 
 impl<'a> Player<'a> {
     fn new(known: &'a Known, package: &'a [u8], flash: &[u8], strict: bool, partners: &'a (dyn Fn() -> Box<dyn Partner> + Sync)) -> Result<Player<'a>, String> {
-        Ok(Player { k: Keyboard::on(package, Some(flash), Setup { strict, radio: partners().by_radio(), ..Default::default() })?, known, package, strict, jack: vec![], starts: vec![], began: HashMap::new(), partner: partners(), partners, heard: vec![],
+        Ok(Player { k: Keyboard::on(package, Some(flash), Setup { strict, radio: partners().by_radio(), ..Default::default() })?, known, package, strict, jack: vec![], starts: vec![], began: HashMap::new(), partner: partners(), heard: vec![],
             looks: vec![], recordings: HashMap::new(), pressed: HashMap::new(), presses: 0, watched: HashMap::new(), late: 0, dials: vec![], lights: vec![], problems: vec![] })
     }
     fn now(&self) -> u64 { self.k.microseconds() / 1000 }
@@ -107,7 +108,12 @@ impl<'a> Player<'a> {
     fn text(&mut self, at: u32, most: u32) -> String {
         (0..most).map(|i| self.k.m.soc.read8(at + i)).take_while(|b| *b != 0).map(|b| b as char).collect::<String>().trim().to_string()
     }
-    fn screen(&mut self) -> String { let at = self.known.shown; (0..LINES).map(|i| self.text(at + i * LINE, LINE)).collect::<Vec<_>>().join("\n") }
+    fn screen(&mut self) -> String {
+        let at = self.known.shown;
+        let modes = at + LINES * LINE + 12 * DIAL + 12 * 12;
+        let lines: Vec<String> = (0..LINES).map(|i| self.text(at + i * LINE, LINE)).chain((0..4).map(|i| self.text(modes + i * 12, 12))).collect();
+        lines.join("\n")
+    }
     fn dial_at(&self, i: usize) -> u32 { self.known.shown + LINES * LINE + i as u32 * DIAL }
     fn dial_name(&mut self, i: usize) -> String { let at = self.dial_at(i); self.text(at, 12) }
     fn dial_text(&mut self, i: usize) -> String { let at = self.dial_at(i) + 12; self.text(at, 12) }
@@ -127,7 +133,8 @@ impl<'a> Player<'a> {
             for h in std::mem::take(&mut self.k.heard) {
                 if h.bytes.starts_with(&LINK) { self.partner.hear(&mut self.k, &h.bytes); } else { self.heard.push(h.bytes); }
             }
-            self.partner.step(&mut self.k, at);
+            let by_radio = self.partner.step(&mut self.k, at);
+            self.heard.extend(by_radio);
             if at % 10 == 0 {
                 let lamps = if at % 40 == 0 { self.k.m.soc.periph.smk.led_take().to_vec() } else { self.looks.last().map(|l| l.lamps.clone()).unwrap_or(vec![0.0; 19]) };
                 self.looks.push(Look { at, pads: self.k.pads(), lamps });
@@ -344,6 +351,7 @@ impl<'a> Player<'a> {
             ("usb", "silent") => { let loud: Vec<_> = self.heard.iter().filter(|m| m[0] < 0xF0).collect(); (loud.is_empty(), format!("{loud:02X?}")) }
             ("radio", "silent") => { let any: Vec<_> = self.heard.iter().filter(|m| m[0] < 0xF0 && (m[0] & 15) as u32 + 1 == one(3)).collect(); (any.is_empty(), format!("{any:02X?}")) }
             ("radio", "plays") => { let on = sent(one(2), 0x90); (if w[3] == "any" { !on.is_empty() } else { (3..w.len()).all(|i| on.iter().any(|m| m[1] as u32 == one(i) && m[2] > 0)) }, format!("{on:02X?}")) }
+            ("radio", "releases") => { let off: Vec<&Vec<u8>> = sent(one(2), 0x80).into_iter().chain(sent(one(2), 0x90).into_iter().filter(|m| m[2] == 0)).collect(); ((3..w.len()).all(|i| off.iter().any(|m| m[1] as u32 == one(i))), format!("{off:02X?}")) }
             ("radio", "turns") => { let cc = sent(one(2), 0xB0); ((3..w.len()).all(|i| cc.iter().any(|m| m[1] as u32 == one(i))), format!("{cc:02X?}")) }
             ("radio", _) => (!sent(one(2), 0xB0).is_empty() || !sent(one(2), 0xE0).is_empty(), "nothing".into()),
             _ => (false, "the runner does not know this line".into()),
@@ -363,7 +371,11 @@ impl<'a> Player<'a> {
     }
     fn mc(&mut self, line: &str, w: &[String]) {
         let at = self.now();
-        match self.partner.line(&mut self.k, at, w) { Ok(ms) => self.pass(ms), Err(why) => self.wrong(line, why) }
+        match self.partner.line(&mut self.k, at, w) {
+            Ok(ms) => self.pass(ms),
+            Err(Refusal::Wrong(why)) => self.wrong(line, why),
+            Err(Refusal::NotHere(why)) => std::panic::panic_any(NotHere(format!("{line}: {why}"))),
+        }
     }
 
     fn knob(&mut self, line: &str, w: &[String]) {
@@ -599,9 +611,18 @@ pub struct Order<'a> {
     pub again: String,
     pub partners: &'a (dyn Fn() -> Box<dyn Partner> + Sync),
     pub quiet: bool,
+    pub between: Option<String>,
 }
 
-struct Outcome { name: String, setup: String, problems: Vec<Problem>, seen: Vec<PathBuf>, seconds: f64 }
+impl Order<'_> {
+    fn before_each(&self) -> Result<(), String> {
+        let Some(command) = &self.between else { return Ok(()) };
+        let done = std::process::Command::new("sh").arg("-c").arg(command).status().map_err(|e| format!("{command}: {e}"))?;
+        if done.success() { Ok(()) } else { Err(format!("{command}: {done}")) }
+    }
+}
+
+struct Outcome { name: String, setup: String, left_out: Option<String>, problems: Vec<Problem>, seen: Vec<PathBuf>, seconds: f64 }
 
 fn learnt(blank: Known, order: &Order, flash: &[u8]) -> Result<Known, String> {
     let mut p = Player::new(&blank, &order.build.package, flash, false, order.partners)?;
@@ -633,17 +654,18 @@ fn played(case: &Case, setup: &str, known: &Known, flash: &[u8], order: &Order) 
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut p = Player::new(known, &order.build.package, flash, case.strict, order.partners)?;
         let why = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p.play(case, setup))).err();
+        if let Some(NotHere(why)) = why.as_ref().and_then(|w| w.downcast_ref::<NotHere>()) { return Ok((Some(why.clone()), vec![], vec![])); }
         if let Some(why) = why { let at = p.now(); p.problems.insert(0, Problem { at, text: format!("stopped: {}", crate::reason(why)) }); }
         p.problems.sort_by_key(|x| x.at);
         let seen = evidence(&p, &order.results, &label);
-        Ok::<_, String>((p.problems, seen))
+        Ok::<_, String>((None, p.problems, seen))
     }));
-    let (problems, seen) = match run {
+    let (left_out, problems, seen) = match run {
         Ok(Ok(done)) => done,
-        Ok(Err(why)) => (vec![Problem { at: 0, text: why }], vec![]),
-        Err(why) => (vec![Problem { at: 0, text: crate::reason(why) }], vec![]),
+        Ok(Err(why)) => (None, vec![Problem { at: 0, text: why }], vec![]),
+        Err(why) => (None, vec![Problem { at: 0, text: crate::reason(why) }], vec![]),
     };
-    Outcome { name: case.name.clone(), setup: setup.into(), problems, seen, seconds: began.elapsed().as_secs_f64() }
+    Outcome { name: case.name.clone(), setup: setup.into(), left_out, problems, seen, seconds: began.elapsed().as_secs_f64() }
 }
 
 pub fn run(order: &Order) -> Result<(bool, Value), String> {
@@ -652,11 +674,13 @@ pub fn run(order: &Order) -> Result<(bool, Value), String> {
     let shown = order.build.symbol("shown").ok_or_else(|| format!("{} has no \"shown\", the structure the cases read the screen from", order.build.name))?;
     let blank = Known { shown, drums: vec![], base: 32.7 };
     std::fs::create_dir_all(&order.results).map_err(|e| format!("{}: {e}", order.results.display()))?;
+    if order.between.is_some() { order.before_each()?; }
     let flash = Keyboard::on(&order.build.package, None, Setup::default())?.flash();
     let known = learnt(blank, order, &flash)?;
     let (next, outcomes) = (AtomicUsize::new(0), Mutex::new(vec![]));
     std::thread::scope(|scope| for _ in 0..order.players.min(runs.len()) {
         scope.spawn(|| while let Some((case, setup)) = runs.get(next.fetch_add(1, Ordering::Relaxed)) {
+            if let Err(why) = order.before_each() { eprintln!("{why}"); return; }
             let done = played(case, setup, &known, &flash, order);
             if !order.quiet { tell(&done, order); }
             outcomes.lock().unwrap().push(done);
@@ -664,11 +688,13 @@ pub fn run(order: &Order) -> Result<(bool, Value), String> {
     });
     let mut outcomes = outcomes.into_inner().unwrap();
     outcomes.sort_by(|a, b| (&a.name, &a.setup).cmp(&(&b.name, &b.setup)));
+    let left_out = outcomes.iter().filter(|o| o.left_out.is_some()).count();
+    if outcomes.len() < runs.len() { return Err(format!("only {} of {} cases were played", outcomes.len(), runs.len())); }
     let wrong = outcomes.iter().filter(|o| !o.problems.is_empty()).count();
     let broken = outcomes.iter().filter(|o| !o.problems.is_empty() && order.shelf.must.contains(&o.name)).count();
-    if !order.quiet { println!("{} of {} played right; {broken} of those that must pass did not", outcomes.len() - wrong, outcomes.len()); }
+    if !order.quiet { println!("{} of {} played right, {left_out} left out; {broken} of those that must pass did not", outcomes.len() - wrong - left_out, outcomes.len()); }
     let all = outcomes.iter().map(|o| json!({
-        "case": o.name, "setup": o.setup, "right": o.problems.is_empty(), "seconds": o.seconds,
+        "case": o.name, "setup": o.setup, "right": o.problems.is_empty() && o.left_out.is_none(), "left_out": o.left_out, "seconds": o.seconds,
         "wrong": o.problems.iter().map(|p| json!({"at_ms": p.at, "what": p.text})).collect::<Vec<_>>(),
         "evidence": o.seen, "again": again(order, o),
     })).collect::<Vec<_>>();
@@ -679,7 +705,8 @@ pub fn run(order: &Order) -> Result<(bool, Value), String> {
 fn again(order: &Order, o: &Outcome) -> String { format!("{} run '{}[{}]'", order.again, o.name, o.setup) }
 
 fn tell(o: &Outcome, order: &Order) {
-    let mut text = format!("{} {} [{}] {:.1} s\n", if o.problems.is_empty() { "ok  " } else { "FAIL" }, o.name, o.setup, o.seconds);
+    let mut text = format!("{} {} [{}] {:.1} s\n", if o.left_out.is_some() { "left" } else if o.problems.is_empty() { "ok  " } else { "FAIL" }, o.name, o.setup, o.seconds);
+    if let Some(why) = &o.left_out { text += &format!("       {why}\n"); }
     for p in &o.problems { text += &format!("       {:>6} ms  {}\n", p.at, p.text); }
     for path in &o.seen { text += &format!("       {}\n", path.display()); }
     if !o.problems.is_empty() { text += &format!("       again: {}\n", again(order, o)); }

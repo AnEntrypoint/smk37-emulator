@@ -3,9 +3,10 @@ use fm1_soc::spiflash::FlashTimes;
 use serde_json::{json, Value};
 use smk37_live::builds::{self, Build};
 use smk37_live::keyboard::{flash_with_modules, Keyboard, Setup};
-use smk37_live::partner::StandIn;
+use smk37_live::partner::{Partner, StandIn};
+use smk37_live::real_partner::RealPartner;
 use smk37_live::session::Session;
-use smk37_live::{cases, load, meet, play, steps};
+use smk37_live::{cases, load, meet, play, random, steps};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -18,6 +19,9 @@ firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; with
       --midi name          only this MIDI input    --silent   no sound    --seconds n
   run <case>...        play cases: parts of names, name[setup], all, ready, or a .case file
       --share n/of         one share of them       --players n
+      --mc420 host:port    against a real MC-420 or its program, one after another, in real time
+      --between command    done before every case, to start that program anew
+  random               play at random and find what breaks it, --seed n --runs n --seconds n
   cases                list them
   shot [steps]         a picture of screen and pads after the steps, or --at ms
   listen <steps>       play steps and record; again what play recorded
@@ -29,8 +33,8 @@ firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; with
   --out folder  --json  --strict  --worn  --loss share  --flash file  --modules file
 exit code 0: right, 1: something is wrong, 2: it could not run";
 
-const VERBS: [&str; 10] = ["play", "run", "cases", "shot", "listen", "load", "link", "probe", "fetch", "help"];
-const TAKES_A_VALUE: [&str; 13] = ["--mc420", "--midi", "--seconds", "--share", "--players", "--at", "--out", "--loss", "--flash", "--modules", "--interval", "--cases", "--symbols"];
+const VERBS: [&str; 11] = ["play", "run", "cases", "shot", "listen", "load", "random", "link", "probe", "fetch", "help"];
+const TAKES_A_VALUE: [&str; 16] = ["--mc420", "--midi", "--seconds", "--share", "--players", "--at", "--out", "--loss", "--flash", "--modules", "--interval", "--cases", "--symbols", "--seed", "--runs", "--between"];
 const SWITCHES: [&str; 4] = ["--silent", "--json", "--strict", "--worn"];
 const PLACES_OF_THE_CASES: [&str; 2] = ["instrument/cases", "/data/workspace/smk37-instrument/instrument/cases"];
 
@@ -60,6 +64,7 @@ impl Asked {
         eprintln!("{}", build.name);
         Ok(build)
     }
+    fn players(&self) -> Result<usize, String> { Ok(self.number("--players")?.unwrap_or_else(|| if std::env::var_os("CI").is_some() { std::thread::available_parallelism().map_or(2, |n| n.get()) } else { 4 })) }
     fn results(&self) -> PathBuf { self.value("--out").map(PathBuf::from).unwrap_or_else(|| builds::shelf().join("results")) }
     fn setup(&self, radio: bool) -> Setup {
         let worn = self.has("--worn");
@@ -98,9 +103,11 @@ fn run_cases(asked: &Asked) -> Result<Answer, String> {
     }
     if wanted.is_empty() { return Err("which cases? Parts of names, all, or ready; \"smk37 cases\" lists them".into()); }
     let share = asked.value("--share").map(|s| s.split_once('/').and_then(|(n, of)| Some((n.parse().ok()?, of.parse().ok().filter(|o| *o > 0)?))).ok_or("--share is n/of")).transpose()?;
+    let way = asked.value("--mc420").map(|a| Ok::<_, String>(meet::way(a, asked.number("--interval")?.unwrap_or(9)))).transpose()?;
     let build = asked.build()?;
-    let players = asked.number("--players")?.unwrap_or_else(|| if std::env::var_os("CI").is_some() { std::thread::available_parallelism().map_or(2, |n| n.get()) } else { 4 });
-    let order = cases::Order { again: asked.again(&build), build: &build, shelf: &shelf, wanted, share, players, results: asked.results(), partners: &|| Box::new(StandIn::default()), quiet: asked.has("--json") };
+    let players = if way.is_some() { 1 } else { asked.players()? };
+    let partners = || -> Box<dyn Partner> { match &way { Some(way) => Box::new(RealPartner::new(way.clone())), None => Box::new(StandIn::default()) } };
+    let order = cases::Order { again: asked.again(&build), build: &build, shelf: &shelf, wanted, share, players, results: asked.results(), partners: &partners, quiet: asked.has("--json"), between: asked.value("--between").map(String::from) };
     let (right, json) = cases::run(&order)?;
     Ok(Answer { right, text: String::new(), json })
 }
@@ -161,6 +168,11 @@ fn answer(asked: &Asked) -> Result<Answer, String> {
             let sets = load::measure(&asked.build()?)?;
             let missed = sets.iter().any(|s| s["missed"] != 0);
             Ok(Answer { right: !missed, text: load::as_text(&sets), json: json!(sets) })
+        }
+        "random" => {
+            let build = asked.build()?;
+            let found = random::run(&random::Order { again: asked.again(&build), build: &build, setup: asked.setup(false), seed: asked.number("--seed")?.unwrap_or(1), runs: asked.number("--runs")?.unwrap_or(1), seconds: asked.number("--seconds")?.unwrap_or(60), players: asked.players()?, results: &asked.results() })?;
+            Ok(Answer { right: found.iter().all(|f| f["right"] == true), text: random::as_text(&found), json: json!(found) })
         }
         "link" => {
             let build = asked.build()?;

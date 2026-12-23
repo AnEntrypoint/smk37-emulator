@@ -11,6 +11,8 @@ pub mod pace;
 pub mod partner;
 pub mod picture;
 pub mod play;
+pub mod random;
+pub mod real_partner;
 pub mod session;
 pub mod sound_card;
 pub mod steps;

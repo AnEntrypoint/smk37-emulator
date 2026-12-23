@@ -18,6 +18,8 @@ pub fn read(text: &str) -> Result<Vec<Step>, String> {
     Ok(steps)
 }
 
+pub fn write(steps: &[Step]) -> String { steps.iter().map(|s| format!("{} {}\n", s.at_us, s.words.join(" "))).collect() }
+
 pub fn as_words(action: &Action) -> Option<String> {
     Some(match *action {
         Action::Key { id, down } if id >= smk::BTN0 => format!("button {} {}", id - smk::BTN0, down as u8),
