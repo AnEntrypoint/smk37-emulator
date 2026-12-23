@@ -131,7 +131,23 @@ fn staged_loader(k: &mut Keyboard) -> Option<usize> {
 
 pub fn serve(k: &mut Keyboard, stream: &[u8], seconds: u64, seen: Seen) -> Result<Served, String> { served(k, stream, seconds, seen, true) }
 
-pub fn serve_the_started_loader(k: &mut Keyboard, stream: &[u8], seconds: u64) -> Result<Served, String> { served(k, stream, seconds, &mut |_| {}, false) }
+pub fn serve_the_started_loader(k: &mut Keyboard, stream: &[u8], seconds: u64, seen: Seen) -> Result<Served, String> { served(k, stream, seconds, seen, false) }
+
+fn answer_what_it_asks(k: &mut Keyboard, stream: &[u8]) -> Vec<u32> {
+    let asked: Vec<Request> = std::mem::take(&mut k.heard).iter().filter_map(|h| request(&h.bytes)).collect();
+    for a in &asked { k.send(&answer(a, stream)); }
+    asked.iter().map(|a| a.at).collect()
+}
+
+pub fn answer_until_the_reset(k: &mut Keyboard, stream: &[u8], seconds: u64) -> Result<(), String> {
+    let resets = k.m.soc.resets;
+    for _ in 0..seconds * 1000 {
+        pass(k, 1, &mut |_| {})?;
+        if k.m.soc.resets > resets { return Ok(()); }
+        answer_what_it_asks(k, stream);
+    }
+    Err(format!("no reset in {seconds} s"))
+}
 
 fn served(k: &mut Keyboard, stream: &[u8], seconds: u64, seen: Seen, ends_when_staged: bool) -> Result<Served, String> {
     pass(k, 1500, seen)?;
@@ -143,13 +159,9 @@ fn served(k: &mut Keyboard, stream: &[u8], seconds: u64, seen: Seen, ends_when_s
     for _ in 0..seconds * 1000 {
         pass(k, 1, seen)?;
         if let Some(at) = staged_loader(k).filter(|_| ends_when_staged) { return Ok(Served::Staged(at)); }
-        let mut finished = false;
-        for asked in std::mem::take(&mut k.heard).iter().filter_map(|h| request(&h.bytes)) {
-            finished |= asked.at == FINISHED;
-            answered += 1;
-            k.send(&answer(&asked, stream));
-        }
-        if finished {
+        let asked = answer_what_it_asks(k, stream);
+        answered += asked.len();
+        if asked.contains(&FINISHED) {
             pass(k, 400, seen)?;
             return Ok(Served::Finished);
         }
