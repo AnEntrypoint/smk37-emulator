@@ -1,5 +1,5 @@
 use crate::cases::number;
-use crate::hear::{at_places, cents, Around, Certainty, Drum, Reach, Sound, MEASURES, RATE};
+use crate::hear::{at_places, cents, Around, Certainty, Drum, Reach, Sound, MEASURES, RATE, SILENT_BELOW_DB};
 use std::collections::HashMap;
 
 const ROUND_MS: f32 = 2000.0;
@@ -129,7 +129,8 @@ impl Ears<'_> {
     fn compared(&self, w: &[String], from: f32) -> (bool, String) {
         let unit = MEASURES.iter().find(|m| m.0 == w[1]).map_or("", |m| m.1);
         let cut = |s: &Sound| if from > 0.0 { s.part(from, 1e9) } else { s.clone() };
-        let of = |name: &String| self.recordings.get(name).and_then(|r| r.last()).and_then(|s| cut(s).measure(&w[1], &self.sides.get(name).map(cut).unwrap_or_default()));
+        let silence_counts = w[1] == "level" && w[2] != "like" && !w.iter().any(|x| x == "to");
+        let of = |name: &String| self.recordings.get(name).and_then(|r| r.last()).map(cut).and_then(|s| if silence_counts && !s.0.is_empty() && s.silent() { Some(SILENT_BELOW_DB) } else { s.measure(&w[1], &self.sides.get(name).map(cut).unwrap_or_default()) });
         let (Some(now), Some(then)) = (of(&w[0]), of(&w[3])) else { let told = |of: Option<f32>| of.map_or("silent or without a clear value".into(), |v| format!("{v:.2} {unit}")); return (false, format!("{} against {}", told(of(&w[0])), told(of(&w[3])))) };
         let bound = |word: &str| w.iter().position(|x| x == word).and_then(|i| w.get(i + 1)).map(|x| number(x));
         let by = if w[2] == "under" { then - now } else { now - then };
@@ -416,6 +417,17 @@ mod tests {
     }
 
     #[test]
+    fn silence_is_as_loud_as_silence_may_be() {
+        let at = |db: f32| drawn(500.0, move |t| 10f32.powf(db / 20.0) * 2f32.sqrt() * (TAU * 261.63 * t).sin());
+        let silence = drawn(500.0, |_| 0.0);
+        assert!(heard(&[&at(-50.0)], &silence, "x level over a by 15").0);
+        assert!(!heard(&[&at(-50.0)], &silence, "x level over a by 17").0);
+        assert!(heard(&[&silence], &at(-50.0), "x level under a by 15").0);
+        assert!(!heard(&[&silence], &silence, "x level over a by 1").0);
+        assert!(!heard(&[&silence], &at(-60.0), "x level like a within 20").0);
+    }
+
+    #[test]
     fn every_measure_keeps_to_its_bounds() {
         let ringing = |per_second: f32| drawn(2000.0, move |t| 0.3 * saw(261.63, 4, t) * (-t * per_second).exp());
         let wide = |share: f32| -> Vec<i16> { drawn(2000.0, |t| 0.1 * saw(261.63, 4, t)).chunks_exact(2).zip(drawn(2000.0, |t| 0.1 * (TAU * 700.0 * t).sin()).chunks_exact(2)).flat_map(|(m, s)| { let s = (s[0] as f32 * share) as i16; [m[0] + s, m[1] - s] }).collect() };
@@ -442,7 +454,8 @@ mod tests {
                 let (is, why) = said(x, a, &rest);
                 assert_eq!(is, right, "{what} {rest}: {why}");
             }
-            assert!(!said(more, &drawn(2000.0, |_| 0.0), "over a by 0").0, "{what} against silence");
+            assert!(!said(more, &drawn(2000.0, |_| 0.0), &format!("over a {within}")).0, "{what} against silence");
+            assert_eq!(said(more, &drawn(2000.0, |_| 0.0), "over a by 0").0, *what == "level", "{what} against silence");
         }
     }
 }

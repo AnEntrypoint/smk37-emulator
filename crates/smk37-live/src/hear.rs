@@ -82,7 +82,7 @@ impl Sound {
     }
     pub fn loudness(&self) -> f32 { db(self.0.iter().map(|s| s * s).sum::<f32>() / self.0.len().max(1) as f32) }
     pub fn peak(&self) -> f32 { self.0.iter().fold(0.0, |p, s| p.max(s.abs())) }
-    pub fn silent(&self) -> bool { self.loudness() < -66.0 }
+    pub fn silent(&self) -> bool { self.loudness() < SILENT_BELOW_DB }
     fn power(&self) -> (Vec<f32>, f32) {
         let size = self.0.len().next_power_of_two().clamp(8192, 65536);
         (spectrum(&self.0, size), RATE / size as f32)
@@ -295,6 +295,7 @@ const ROUND_IS_WHOLE_MS: f32 = 12.0;
 const LEVEL_OVER_MS: f32 = 40.0;
 const WITHIN_ONE_NOTE_MS: f32 = 100.0;
 const QUIETEST_DB: f32 = -60.0;
+pub const SILENT_BELOW_DB: f32 = -66.0;
 const LAID_OVER_MS: f32 = 120.0;
 const LAID_BESIDE_MS: f32 = 22.0;
 const SAME_WAVE: f32 = 0.8;

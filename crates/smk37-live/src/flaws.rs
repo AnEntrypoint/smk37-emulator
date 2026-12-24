@@ -14,6 +14,7 @@ const LOUD_AROUND_DB: f32 = -50.0;
 const AROUND_A_GAP: usize = 441;
 const DEEP_HZ: f32 = 90.0;
 const A_CREST_STEPS: i32 = 3;
+const SLOPE_OVER: usize = 16;
 const DEEP_SECTIONS: usize = 6;
 const DEEP_COUNTS_DB: f32 = -25.0;
 const SIDE_AT_MOST_DB: f32 = -20.0;
@@ -72,7 +73,13 @@ fn gaps(stereo: &[i16]) -> (Vec<usize>, Vec<usize>) {
         found
     };
     let still = long(&|i| frame(i) == frame(i - 1), 1);
-    let broken = |&&(from, run): &&(usize, usize)| [(from - 1, from - 2), (from + run - 1, from + run)].into_iter().any(|(a, b)| { let (a, b) = (frame(a), frame(b)); (a.0 as i32 - b.0 as i32).abs().max((a.1 as i32 - b.1 as i32).abs()) > A_CREST_STEPS });
+    let change = |from: usize, to: usize| { let (a, b) = (frame(from), frame(to)); [b.0 as i32 - a.0 as i32, b.1 as i32 - a.1 as i32] };
+    let broken = |&&(from, run): &&(usize, usize)| {
+        let (first, last) = (from - 1, from + run - 1);
+        let jumps = change(first - 1, first).into_iter().chain(change(last, last + 1)).any(|step| step.abs() > A_CREST_STEPS);
+        let goes_on = change(first - SLOPE_OVER, first).into_iter().zip(change(last, last + SLOPE_OVER)).any(|(into, out)| into.signum() == out.signum() && into.abs().min(out.abs()) > A_CREST_STEPS);
+        jumps || goes_on
+    };
     let again = long(&|i| frame(i) == frame(i - 2 * BLOCK), 2 * BLOCK).into_iter().filter(|&(from, run)| run < 4 * BLOCK && loud(from, from + run));
     (still.iter().filter(broken).map(|g| g.0).collect(), again.map(|g| g.0).collect())
 }
@@ -162,6 +169,14 @@ mod tests {
             let kept = held[first];
             held[first..first + 2 * 64].fill(kept);
             assert!(kinds(&held).contains(&"dropout"), "{hz}");
+            for (samples, half) in [(32, 0.0), (64, 0.0), (32, 0.5), (64, 0.5)] {
+                let at = 2 * (RATE / hz * (20.0 + half)) as usize;
+                let mut paused = drawn(slow, slow);
+                let last = [paused[at - 2], paused[at - 1]];
+                paused.splice(at..at, last.repeat(samples));
+                let found = found_in(&paused, &[]);
+                assert!(found.len() == 1 && found[0].kind == "dropout" && found[0].at_ms.len() == 1 && (found[0].at_ms[0] - ms(at / 2)).abs() < 1.0, "{hz} {samples} {half}: {found:?}");
+            }
         }
         let ends = drawn(|t| if t < 0.5 { tone(t) } else { 0.0 }, |t| if t < 0.5 { tone(t) } else { 0.0 });
         assert!(!kinds(&ends).contains(&"dropout"));
