@@ -12,9 +12,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub const OPTIONS: [&str; 5] = ["--glass", "--setup", "--map", "--minutes", "--steps"];
-const TRIES: usize = 120;
+const TRIES: usize = 400;
 const LONGEST_FROM_POWER_ON: Duration = Duration::from_secs(60);
-const LONGEST_SHRINKING: Duration = Duration::from_secs(300);
+const SHRINKING_SECONDS: std::ops::RangeInclusive<u64> = 120..=1200;
+const SHARE_OF_THE_TIME_FOR_ONE_FIND: u64 = 5;
 const FINDS_SHRUNK_A_PLAY: usize = 3;
 const SEEDS_TO_PROVE: u64 = 8;
 const FEW_ENOUGH: usize = 3;
@@ -37,6 +38,7 @@ pub struct Order<'a> {
 }
 
 impl Order<'_> {
+    fn patience(&self) -> Duration { Duration::from_secs((self.minutes.unwrap_or(60) * 60 / SHARE_OF_THE_TIME_FOR_ONE_FIND).clamp(*SHRINKING_SECONDS.start(), *SHRINKING_SECONDS.end())) }
     fn rules(&self, way: char, plant: Option<Plant>) -> Rules<'_> { Rules { build: self.build, setup: self.setup, way, limit_us: self.limit_us, plant, folder: self.results, reader: self.reader.clone() } }
 }
 
@@ -44,16 +46,18 @@ fn as_steps(rules: &Rules, gestures: &[Gesture]) -> Vec<Step> { flat(gestures).i
 
 fn kept(path: PathBuf, content: String) -> Option<PathBuf> { std::fs::write(&path, content).is_ok().then_some(path) }
 
-fn shrunk(stage: &mut Stage, gestures: &[Gesture], check: &'static str) -> Vec<Gesture> {
-    let (alone, ends) = (Wish::just(check), Instant::now() + if stage.starts_anew() { LONGEST_FROM_POWER_ON } else { LONGEST_SHRINKING });
-    if !stage.play(gestures, alone).has(check) { return gestures.to_vec(); }
-    shortest(gestures.to_vec(), TRIES, |some| Instant::now() < ends && stage.play(some, alone).has(check))
+fn shrunk(stage: &mut Stage, gestures: &[Gesture], check: &'static str, patience: Duration) -> Vec<Gesture> {
+    let (alone, ends) = (Wish::just(check), Instant::now() + if stage.starts_anew() { LONGEST_FROM_POWER_ON } else { patience });
+    let first = stage.play(gestures, alone);
+    let Some(wrong) = first.wrong.iter().find(|w| w.check == check) else { return gestures.to_vec() };
+    let found_at_us = wrong.at_us.checked_sub(stage.starts_us()).filter(|_| check != "halt");
+    shortest(gestures.to_vec(), found_at_us, TRIES, |some| Instant::now() < ends && stage.play(some, alone).has(check))
 }
 
 fn find(order: &Order, rules: &Rules, stage: &mut Stage, hands: &Hands, seed: u64, gestures: &[Gesture], told: Told) -> Value {
     let mut finds = vec![];
     for (n, wrong) in told.wrong.iter().enumerate() {
-        let least = if n < FINDS_SHRUNK_A_PLAY && order.steps.is_none() { shrunk(stage, gestures, wrong.check) } else { gestures.to_vec() };
+        let least = if n < FINDS_SHRUNK_A_PLAY && order.steps.is_none() { shrunk(stage, gestures, wrong.check, order.patience()) } else { gestures.to_vec() };
         let why = if order.steps.is_some() || least.len() == gestures.len() { wrong.why.clone() } else { stage.play(&least, Wish::just(wrong.check)).wrong.into_iter().find(|w| w.check == wrong.check).map_or(wrong.why.clone(), |w| w.why) };
         let name = format!("{}-{seed}-{}", wrong.check, rules.way.to_ascii_lowercase());
         let steps = kept(order.results.join(format!("random-{name}.steps")), crate::steps::write(&as_steps(rules, &least)));
@@ -108,7 +112,7 @@ pub fn as_text(found: &[Value]) -> String {
     for play in found {
         for (name, n) in play["counts"].as_object().into_iter().flatten() { *counts.entry(name.clone()).or_default() += n.as_u64().unwrap_or(0); }
         for f in play["found"].as_array().into_iter().flatten() {
-            out += &format!("FAIL {} seed {} in {}: {}\n     {} of {} gestures are enough: {}\n     again: {}\n     short: {}\n", text(&f["check"]), play["seed"], text(&play["setup"]), text(&f["why"]), f["shortest"], f["gestures"], f["names"].as_array().into_iter().flatten().take(12).map(text).collect::<Vec<_>>().join(", "), text(&play["again"]), text(&f["again_short"]));
+            out += &format!("FAIL {} seed {} in {}, at {} ms: {}\n     {} of {} gestures are enough: {}\n     again: {}\n     short: {}\n", text(&f["check"]), play["seed"], text(&play["setup"]), f["at_us"].as_u64().unwrap_or(0) / 1000, text(&f["why"]), f["shortest"], f["gestures"], f["names"].as_array().into_iter().flatten().take(12).map(text).collect::<Vec<_>>().join(", "), text(&play["again"]), text(&f["again_short"]));
             for press in f["presses"].as_array().into_iter().flatten().take(24) { out += &format!("       {}\n", text(press)); }
         }
     }
@@ -133,7 +137,7 @@ pub fn prove(order: &Order) -> Result<Vec<Value>, String> {
             let gestures = hands.play(seed, order.seconds);
             let alone = Wish::just(check);
             if right.play(&gestures, alone).has(check) || !stage.play(&gestures, alone).has(check) { continue; }
-            let least = shrunk(&mut stage, &gestures, check);
+            let least = shrunk(&mut stage, &gestures, check, order.patience());
             let guilty = flat(&least).iter().filter_map(crate::hands::touched).any(|t| t.0 == *control);
             return Ok(json!({"check": check, "right": guilty && least.len() <= FEW_ENOUGH, "seed": seed, "gestures": gestures.len(), "shortest": least.len(), "names": least.iter().map(|g| g.name.as_str()).collect::<Vec<_>>()}));
         }

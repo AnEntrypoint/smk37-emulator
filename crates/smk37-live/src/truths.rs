@@ -153,8 +153,11 @@ pub struct Stage<'a> {
     kept: Option<Vec<i16>>,
     clocks: Vec<u64>,
     fired: bool,
+    only: Option<&'static str>,
     told: Told,
 }
+
+const ENOUGH: &str = "the fault that was looked for is found";
 
 fn strongest(colour: u32) -> u32 { [16, 8, 0].map(|s| colour >> s & 255).into_iter().max().unwrap_or(0) }
 
@@ -169,7 +172,7 @@ fn lamp(name: &str) -> usize { BUTTONS.iter().find(|b| b.0 == name).map_or(0, |b
 impl<'a> Stage<'a> {
     pub fn begin(rules: &'a Rules<'a>) -> Result<Stage<'a>, String> {
         let k = Keyboard::on(&rules.build.package, None, rules.setup)?;
-        let mut s = Stage { k, rules, partner: StandIn::default(), player: Player::into(rules.folder), meter: rules.limit_us.map(|_| Meter::of(rules.build)).transpose()?, glass: None, late_at: rules.build.symbol("smk_sound").map(|at| at + 4), missed: 0, late: 0, idle: 0, lamps: vec![0.0; smk::NLED], notes: Notes::default(), held: BTreeSet::new(), both_octaves_since: None, page_until: 0, writes_seen: 0, sum: 0, recent: vec![], kept: None, clocks: vec![], fired: false, told: Told::default() };
+        let mut s = Stage { k, rules, partner: StandIn::default(), player: Player::into(rules.folder), meter: rules.limit_us.map(|_| Meter::of(rules.build)).transpose()?, glass: None, late_at: rules.build.symbol("smk_sound").map(|at| at + 4), missed: 0, late: 0, idle: 0, lamps: vec![0.0; smk::NLED], notes: Notes::default(), held: BTreeSet::new(), both_octaves_since: None, page_until: 0, writes_seen: 0, sum: 0, recent: vec![], kept: None, clocks: vec![], fired: false, only: None, told: Told::default() };
         if rules.linked() { s.partner.join(); }
         s.run_to(rules.starts_us())?;
         s.idle = s.loudest_lately();
@@ -207,6 +210,7 @@ impl<'a> Stage<'a> {
                 self.meter = Some(meter);
             } else { self.k.run_until(until)?; }
             if until == next { self.look(); }
+            if self.only.is_some_and(|one| self.told.has(one)) { return Err(ENOUGH.into()); }
         }
         Ok(())
     }
@@ -337,7 +341,10 @@ impl<'a> Stage<'a> {
         if let Some(pad) = control.strip_prefix("PAD").and_then(|n| n.parse::<usize>().ok()) {
             let (without, with) = (self.pad_with(None, false, pad - 1)?, self.pad_with(Some(step), late("pad"), pad - 1)?);
             match with.iter().zip(&without).position(|(a, b)| a != b) {
-                Some(ms) if ms as u64 >= PAD_ANSWERS_MS => self.wrong("pad", format!("the light of {control} answers after {} ms", ms + 1)),
+                Some(ms) if ms as u64 >= PAD_ANSWERS_MS => {
+                    let colours = |seen: &[String]| { let mut all: Vec<String> = seen.iter().filter_map(|c| c.parse::<u32>().ok()).map(|c| format!("{c:06x}")).collect(); all.dedup(); all.truncate(8); all.join(" ") };
+                    self.wrong("pad", format!("the light of {control} answers after {} ms; with the press {}, without {}", ms + 1, colours(&with), colours(&without)));
+                }
                 Some(_) => self.count("pads that answered in time"),
                 None => self.count("pads whose light stayed as it was"),
             }
@@ -347,7 +354,10 @@ impl<'a> Stage<'a> {
             match with.iter().zip(&without).position(|(a, b)| (a - b).abs() > DIFFERENT_ABOVE) {
                 Some(at) => {
                     let after = (at / 2) as f64 / FRAMES_A_MICROSECOND - gap_us as f64;
-                    if after > KEY_ANSWERS_US { self.wrong("key", format!("{control} sounds {:.1} ms after its second contact", after / 1000.0)); } else { self.count("keys that answered in time"); }
+                    if after > KEY_ANSWERS_US {
+                        let loudest = |sound: &[i32]| sound.iter().map(|v| v.abs()).max().unwrap_or(0);
+                        self.wrong("key", format!("{control} sounds {:.1} ms after its second contact; {} loud with it in the first {KEY_WATCHED_MS} ms, {} without, {} apart at most", after / 1000.0, loudest(&with), loudest(&without), with.iter().zip(&without).map(|(a, b)| (a - b).abs()).max().unwrap_or(0)));
+                    } else { self.count("keys that answered in time"); }
                 }
                 None => self.count("keys that changed no sound"),
             }
@@ -511,14 +521,16 @@ impl<'a> Stage<'a> {
     }
 
     fn told_after(&mut self, gestures: &[Gesture], wish: Wish, alone: bool) -> Told {
+        self.only = wish.only;
         if let Some(reader) = self.rules.reader.as_ref().filter(|_| wish.wants(&["glass"])) {
             match reader.begin() { Ok(glass) => self.glass = Some(glass), Err(why) => return Told::halted(why) }
         }
         let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.all(gestures, wish, alone))).unwrap_or_else(|why| Err(crate::reason(why)));
-        if let Err(why) = end { self.wrong("halt", why); }
+        if let Err(why) = end.or_else(|why| if why == ENOUGH { Ok(()) } else { Err(why) }) { self.wrong("halt", why); }
         std::mem::take(&mut self.told)
     }
 
+    pub fn starts_us(&self) -> u64 { self.rules.starts_us() }
     pub fn starts_anew(&self) -> bool { self.rules.setup.examine.is_some() }
 
     pub fn play(&mut self, gestures: &[Gesture], wish: Wish) -> Told {
