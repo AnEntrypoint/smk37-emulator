@@ -97,7 +97,7 @@ impl Longest {
 pub struct Meter { costs: Costs, longest: Longest, pretended: f64 }
 
 impl Meter {
-    pub fn of(build: &Build) -> Result<Meter, String> { Ok(Meter { costs: Costs::of(build)?, longest: Longest::default(), pretended: 0.0 }) }
+    pub fn of(build: &Build) -> Result<Meter, String> { let costs = Costs::of(build)?; Ok(Meter { longest: Longest { sums: vec![0; costs.count], ..Longest::default() }, costs, pretended: 0.0 }) }
     pub fn begin(&mut self, k: &mut Keyboard) { (self.longest, self.pretended) = (Longest { blocks: self.costs.blocks(k), sums: self.costs.sums(k), ..Longest::default() }, 0.0); }
     pub fn look(&mut self, k: &mut Keyboard) { self.longest.look(k, &self.costs); }
     pub fn longest_us(&self) -> f64 { self.longest.near.max(self.longest.far.unwrap_or(0.0)).max(self.pretended) }
