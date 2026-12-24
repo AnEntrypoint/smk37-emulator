@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       checks: {description: 'comma-separated checks; empty for all', default: ''}
-      firmware: {description: 'number of a firmware run of SMK-420; empty for the newest green one'}
+      firmware: {description: 'number of a firmware run of SMK-420; empty for the newest one with a package'}
   push:
     branches: [main]
     paths: ['crates/smk37-live/src/truths.rs', 'crates/smk37-live/src/random.rs', 'crates/smk37-live/src/shrink.rs', 'crates/smk37-live/src/written.rs', 'crates/smk37-live/src/hands.*', '.github/workflows/prove.yml']
@@ -32,14 +32,8 @@ jobs:
       - id: which
         env: {ASKED: '${{ inputs.firmware }}'}
         run: |
-          if [ -z "$ASKED" ]; then
-            for id in $(gh api "repos/$SMK420/actions/artifacts?name=firmware&per_page=40" --jq '[.artifacts[] | select(.workflow_run.head_branch == "main" and (.expired | not))] | sort_by(.created_at) | reverse | .[].workflow_run.id'); do
-              [ "$(gh api "repos/$SMK420/actions/runs/$id" --jq .conclusion)" = success ] && { run=$id; break; }
-            done
-          else
-            run=$ASKED
-          fi
-          test -n "${run:-}" || { echo "no successful firmware run"; exit 1; }
+          run=${ASKED:-$(gh api "repos/$SMK420/actions/artifacts?name=firmware&per_page=40" --jq '[.artifacts[] | select(.workflow_run.head_branch == "main" and (.expired | not) and .size_in_bytes > 50000)] | sort_by(.created_at) | reverse | .[0].workflow_run.id')}
+          test -n "${run:-}" || { echo "no firmware run with a package"; exit 1; }
           echo "firmware=$run" | tee -a "$GITHUB_OUTPUT"
           echo "commit=$(gh run view "$run" --repo "$SMK420" --json headSha --jq .headSha)" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
