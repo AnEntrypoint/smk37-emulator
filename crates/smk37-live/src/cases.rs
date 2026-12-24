@@ -1,5 +1,5 @@
 use crate::examine::Examination;
-use crate::hear::{at_places, cents, every, Sound, RATE};
+use crate::hear::{at_places, cents, every, Around, Sound, KEPT_AROUND_MS, RATE};
 use crate::keyboard::*;
 use crate::midi::LINK;
 use crate::partner::{Partner, Refusal};
@@ -23,6 +23,9 @@ const PIXELS_ONE_SEES: usize = 12;
 const START: u64 = 2000;
 const JOINED: u64 = 3200;
 const KNOBS: usize = 8;
+const CALM_MS: u64 = 600;
+const ROUND_MS: f32 = 2000.0;
+const SHORTEST_ROUND_MS: f32 = 1000.0;
 const SHOWN_WITHIN_MS: u64 = 150;
 const LIGHT_SEEN_MS: u64 = 60;
 const LIGHT_SETTLES_MS: u64 = 40;
@@ -54,6 +57,8 @@ struct Player<'a> {
     heard: Vec<Vec<u8>>,
     looks: Vec<Look>,
     recordings: HashMap<String, Vec<Sound>>,
+    around: HashMap<String, Around>,
+    calm_since: u64,
     pressed: HashMap<String, f32>,
     presses: usize,
     watched: HashMap<String, f32>,
@@ -160,7 +165,7 @@ impl<'a> Player<'a> {
 
     fn new(known: &'a Known, package: &'a [u8], flash: &[u8], strict: bool, partners: &'a (dyn Fn() -> Box<dyn Partner> + Sync)) -> Result<Player<'a>, String> {
         Ok(Player { k: Keyboard::on(package, Some(flash), Setup { strict, radio: partners().by_radio(), examine: known.examine, battery: known.battery, bootloader: known.bootloader, ..Default::default() })?, known, package, strict, jack: vec![], starts: vec![], began: HashMap::new(), partner: partners(), heard: vec![],
-            looks: vec![], recordings: HashMap::new(), pressed: HashMap::new(), presses: 0, watched: HashMap::new(), noted: vec![], picture: None, late: 0, dials: vec![], lights: vec![], acted: 0, moved: 0, problems: vec![] })
+            looks: vec![], recordings: HashMap::new(), around: HashMap::new(), calm_since: 0, pressed: HashMap::new(), presses: 0, watched: HashMap::new(), noted: vec![], picture: None, late: 0, dials: vec![], lights: vec![], acted: 0, moved: 0, problems: vec![] })
     }
     fn now(&self) -> u64 { self.k.microseconds() / 1000 }
     fn wrong(&mut self, line: &str, why: String) { let at = self.now(); self.problems.push(Problem { at, text: format!("{line}: {why}") }); }
@@ -206,6 +211,7 @@ impl<'a> Player<'a> {
     fn touch(&mut self, what: &str, down: bool, strength: f32) {
         self.acted = self.now();
         self.moved = self.acted;
+        self.calm_since = self.acted;
         self.presses += (down && !what.starts_with(['L', 'U']) || down && what == "UNDO") as usize;
         if let Some((_, id)) = BUTTONS.iter().find(|b| b.0 == what) {
             self.k.act(Action::Key { id: smk::BTN0 + id, down });
@@ -223,7 +229,21 @@ impl<'a> Player<'a> {
         self.pass(ms);
         self.touch(&w[0], false, strength);
     }
-    fn listen(&mut self, name: &str, ms: u64, during: &[Vec<String>]) {
+    fn sound_going_on(&mut self) -> Vec<i16> {
+        let from = self.k.m.soc.periph.audio.len() & !1;
+        let ms = KEPT_AROUND_MS as u64 + 2;
+        if !self.partner.can_be_copied() {
+            self.pass(ms);
+            return self.k.m.soc.periph.audio[from..].to_vec();
+        }
+        let heard = crate::apart::in_a_copy_of_this_process(|| {
+            self.pass(ms);
+            self.k.m.soc.periph.audio[from..].iter().map(i16::to_string).collect::<Vec<_>>().join(" ")
+        });
+        heard.unwrap_or_default().split(' ').filter_map(|v| v.parse().ok()).collect()
+    }
+    fn listen(&mut self, name: &str, ms: u64, during: &[Vec<String>], for_strikes: bool) {
+        let calm_before = self.now() >= self.calm_since + CALM_MS;
         let (mut list, mut end) = (vec![], 0u64);
         for d in during {
             let (at, w) = if d[2] == "at" { (number(&d[3]) as u64, &d[5..]) } else { (end, &d[3..]) };
@@ -244,8 +264,14 @@ impl<'a> Player<'a> {
         }
         self.pass(ms.saturating_sub(at));
         let (before, heard) = self.k.m.soc.periph.audio.split_at(from & !1);
-        let heard = Sound::after(before, heard);
-        self.recordings.entry(name.into()).or_default().push(heard);
+        let sound = Sound::after(before, heard);
+        let to = self.k.m.soc.periph.audio.len();
+        self.recordings.entry(name.into()).or_default().push(sound);
+        if for_strikes {
+            let after = self.sound_going_on();
+            let (before, heard) = self.k.m.soc.periph.audio[..to].split_at(from & !1);
+            self.around.insert(name.into(), Around::new(before, heard, &after, during.is_empty(), calm_before));
+        }
     }
     fn once_shown(&mut self, right: impl Fn(&mut Self) -> bool) -> bool {
         loop {
@@ -258,6 +284,7 @@ impl<'a> Player<'a> {
         for _ in 0..clicks.unsigned_abs() {
             self.k.act(Action::Enc { enc: knob as u8, clicks: clicks.signum() });
             self.moved = self.now();
+            self.calm_since = self.moved;
             self.pass((over / clicks.unsigned_abs() as u64).max(8));
         }
     }
@@ -287,6 +314,11 @@ impl<'a> Player<'a> {
         let kicks = s.onsets_like(&self.known.drums[0]);
         s.onsets().into_iter().filter(|o| kicks.iter().all(|k| (k - o).abs() > 12.0)).collect()
     }
+    fn struck(&self, a: &Around, what: &str, key: &str) -> Vec<f32> {
+        if what == "drum" { return a.strikes_like(&self.known.drums[number(&key[1..]) as usize - 1]); }
+        let kicks = a.strikes_like(&self.known.drums[0]);
+        a.strikes().into_iter().filter(|o| kicks.iter().all(|k| (k - o).abs() > 12.0)).collect()
+    }
     fn has(&self, s: &Sound, what: &str, key: &str) -> bool {
         if what == "note" { s.has_tone(note_tone(key)) } else if what == "key" { s.has_tone(self.key_tone(key)) } else { !self.hits(s, what, key).is_empty() }
     }
@@ -294,7 +326,53 @@ impl<'a> Player<'a> {
         found.iter().any(|zero| places.iter().all(|p| found.iter().any(|f| { let off = (f - zero - p).rem_euclid(length); off < 12.0 || off > length - 12.0 })))
     }
 
+    fn judge_strikes(&self, w: &[String], a: &Around) -> (bool, String) {
+        let told = |found: &[f32], right: Result<(), String>| (right.is_ok(), format!("{} heard at {found:.0?} of 0 to {:.0} ms", right.err().unwrap_or_default(), a.length()));
+        let numbers = |from: usize| w[from..].iter().map(|x| number(x)).collect::<Vec<f32>>();
+        let since = |found: &[f32], places: &[f32]| found.iter().map(|f| f - places[0]).collect::<Vec<f32>>();
+        let old = |right: bool| if right { Ok(()) } else { Err(String::new()) };
+        match (w[1].as_str(), w[2].as_str()) {
+            ("has" | "lacks", what) if w.get(4).is_some_and(|x| x == "at") => {
+                let (places, kicks, found) = (numbers(5), a.inside(&self.struck(a, "drum", "L1")), self.struck(a, what, &w[3]));
+                let inside = a.inside(&found);
+                let right = if a.goes_round(ROUND_MS) {
+                    let zeros = if kicks.is_empty() { since(&inside, &places) } else { kicks.clone() };
+                    a.in_places(&found, &zeros, &places, a.length(), 14.0)
+                } else {
+                    old(kicks.iter().any(|zero| places.iter().all(|p| inside.iter().any(|f| { let off = (f - zero - p).rem_euclid(ROUND_MS); off < 14.0 || off > ROUND_MS - 14.0 })))
+                        || kicks.is_empty() && self.round(&inside, &places.iter().map(|p| p - places[0]).collect::<Vec<_>>(), ROUND_MS))
+                };
+                let (right, why) = told(&found, right);
+                (right, format!("{why}, kick at {kicks:.0?}"))
+            }
+            (verb @ ("has" | "lacks"), what) => {
+                let found = a.inside(&self.struck(a, what, &w[3]));
+                (found.is_empty() == (verb == "lacks"), format!("heard at {found:.0?}"))
+            }
+            ("onsets", "at") => {
+                let (places, found) = (numbers(3), a.strikes());
+                let inside = a.inside(&found);
+                let right = if a.goes_round(ROUND_MS) { a.in_places(&found, &since(&inside, &places), &places, a.length(), 12.0) } else { old(self.round(&inside, &places, ROUND_MS) || at_places(&inside, &places)) };
+                told(&found, right)
+            }
+            ("repeats", _) => { let found = a.strikes(); told(&found, a.comes_again(&found, number(&w[3]))) }
+            ("onsets", count) if w[3] == "in" => {
+                let (found, kicks) = (a.inside(&self.struck(a, "key", "U1")), a.inside(&self.struck(a, "drum", "L1")));
+                let clear = found.iter().all(|f| kicks.iter().all(|k| (f - k).abs() > 60.0));
+                (clear && (found.len() as f32 - number(count)).abs() <= 1.0, format!("{} notes at {found:.0?}, kick at {kicks:.0?}", found.len()))
+            }
+            (_, count) => {
+                let found = if w.len() > 5 { self.struck(a, &w[6], &w[7]) } else { a.strikes() };
+                told(&found, a.steady(&found, number(count) as usize, number(&w[4])))
+            }
+        }
+    }
+
     fn judge(&mut self, line: &str, w: &[String]) {
+        if asks_for_strikes(w) && self.recordings.get(&w[0]).and_then(|r| r.last()).is_some_and(|s| !s.silent()) {
+            let (right, why) = self.judge_strikes(w, &self.around[&w[0]]);
+            return self.check(line, right, why);
+        }
         let all = self.recordings.get(&w[0]).cloned().unwrap_or_default();
         let Some(a) = all.last().cloned() else { return self.wrong(line, "nothing recorded under this name".into()) };
         let after = |name: &str| w.iter().position(|x| x == name).map(|i| number(&w[i + 1]));
@@ -340,18 +418,11 @@ impl<'a> Player<'a> {
                 let note = found.map(|f| (cents(f, 261.63) / 100.0).round() as i32 - root);
                 (note.map_or(false, |n| [0, 2, 3, 5, 7, 8, 10].contains(&n.rem_euclid(12))), format!("heard {found:?} Hz"))
             }
+            ("onsets", _) => (false, "it is silent".into()),
             ("has", _) if a.silent() => (false, "it is silent".into()),
             (verb @ ("has" | "lacks"), what) => {
                 let key = &w[3];
                 match w.get(4).map(String::as_str) {
-                    Some("at") => {
-                        let places: Vec<f32> = w[5..].iter().map(|x| number(x)).collect();
-                        let kicks = self.hits(&a, "drum", "L1");
-                        let found = self.hits(&a, what, key);
-                        let right = kicks.iter().any(|zero| places.iter().all(|p| found.iter().any(|f| { let off = (f - zero - p).rem_euclid(2000.0); off < 14.0 || off > 1986.0 })))
-                            || kicks.is_empty() && self.round(&found, &places.iter().map(|p| p - places[0]).collect::<Vec<_>>(), 2000.0);
-                        (right, format!("heard at {found:.0?}, kick at {kicks:.0?}"))
-                    }
                     Some("until") => {
                         let end = number(&w[5]);
                         let whole = a.0.len() as f32 * 1000.0 / RATE;
@@ -385,21 +456,6 @@ impl<'a> Player<'a> {
                 let (at, deep) = s.dips(gap);
                 (!s.silent() && at.len() >= 2 && deep.iter().all(|d| *d >= number(&w[3])) && at.windows(2).all(|p| (p[1] - p[0] - gap).abs() <= 40.0), format!("dips of {deep:.0?} dB at {at:.0?}"))
             }
-            ("onsets", "at") => {
-                let found = a.onsets();
-                let places: Vec<f32> = w[3..].iter().map(|x| number(x)).collect();
-                (self.round(&found, &places, 2000.0) || at_places(&found, &places), format!("heard at {found:.0?}"))
-            }
-            ("onsets", count) if w[3] == "in" => {
-                let found = self.hits(&a, "key", "U1");
-                let kicks = self.hits(&a, "drum", "L1");
-                let clear = found.iter().all(|f| kicks.iter().all(|k| (f - k).abs() > 60.0));
-                (clear && (found.len() as f32 - number(count)).abs() <= 1.0, format!("{} notes at {found:.0?}, kick at {kicks:.0?}", found.len()))
-            }
-            ("onsets", count) => {
-                let found = if w.len() > 5 { self.hits(&a, &w[6], &w[7]) } else { a.onsets() };
-                (every(&found, number(count) as usize, number(&w[4])), format!("heard at {found:.0?}"))
-            }
             _ => (false, "the runner does not know this line".into()),
         };
         self.check(line, right, why);
@@ -423,7 +479,7 @@ impl<'a> Player<'a> {
         match (w[0].as_str(), w[1].as_str()) {
             ("jack", "silent") => (self.jack.is_empty(), format!("{:02X?}", &self.jack[..self.jack.len().min(12)])),
             ("jack", "starts") if w.get(2).map_or(false, |x| x == "with") => {
-                let kicks = self.recordings.get(&w[3]).and_then(|r| r.last()).map(|s| s.onsets_like(&self.known.drums[0])).unwrap_or_default();
+                let kicks = self.around.get(&w[3]).map(|a| a.inside(&a.strikes_like(&self.known.drums[0]))).unwrap_or_default();
                 let began = self.began.get(&w[3]).cloned().unwrap_or(0) as f32;
                 let starts: Vec<f32> = self.starts.iter().map(|s| *s as f32 - began).collect();
                 (starts.iter().any(|s| kicks.iter().any(|k| (s - k).abs() <= 15.0)), format!("starts at {starts:.0?}, kick at {kicks:.0?}"))
@@ -591,10 +647,11 @@ impl<'a> Player<'a> {
                 "at" => { let gap = 500 - (self.now() % 500); self.pass(gap); self.tap(&w[3..]); }
                 "down" => self.touch(&w[1], true, 100.0),
                 "up" => { self.touch(&w[1], false, 100.0); self.pass(10); }
-                "pedal" => { self.k.act(Action::Adc { ch: smk::ANALOG_PEDAL, value: if w[1] == "down" { smk::PEDAL_DOWN } else { smk::PEDAL_REST } }); self.pass(50); }
+                "pedal" => { self.k.act(Action::Adc { ch: smk::ANALOG_PEDAL, value: if w[1] == "down" { smk::PEDAL_DOWN } else { smk::PEDAL_REST } }); self.calm_since = self.now(); self.pass(50); }
                 "wheel" => {
                     let (ch, rest, top, bottom) = if w[1] == "PITCH" { (smk::ANALOG_PITCH, smk::PITCH_REST, 640, 440) } else { (smk::ANALOG_MOD, smk::MOD_REST, 440, smk::MOD_REST) };
                     self.k.act(Action::Adc { ch, value: match w[2].as_str() { "top" => top, "bottom" => bottom, _ => rest } });
+                    self.calm_since = self.now();
                     self.pass(200);
                 }
                 "turn" => { let (clicks, over) = (number(&w[2]) as i32, number(&w[4]) as u64); self.turn(dial_index(&w[1]), clicks, over); }
@@ -602,14 +659,15 @@ impl<'a> Player<'a> {
                 "fader" => {
                     let ch = smk::ANALOG_FADER0 + number(&w[1][1..]) as u8 - 1;
                     let (from, to) = (self.k.m.soc.periph.smk.analog(ch) as i32, number(&w[2]) as i32);
-                    for i in 1..=20 { self.k.act(Action::Adc { ch, value: (from + (to - from) * i / 20) as u16 }); self.pass(8); }
+                    for i in 1..=20 { self.k.act(Action::Adc { ch, value: (from + (to - from) * i / 20) as u16 }); self.calm_since = self.now(); self.pass(8); }
                     self.pass(40);
                 }
                 "fill" => for pad in 1..=16 { let name = format!("PAD{pad}"); self.touch(&name, true, 100.0); self.pass(60); self.touch(&name, false, 100.0); self.tap(&["L7".into()]); self.pass(440); if pad == 16 { self.tap(&["REC".into()]); self.pass(200); } },
                 "listen" => {
                     let mut during = vec![];
                     while at < case.lines.len() && case.lines[at].starts_with("during ") { during.push(words(&case.lines[at])); at += 1; }
-                    self.listen(&w[1], number(&w[2]) as u64, &during);
+                    let for_strikes = case.lines[at..].iter().map(|l| words(l)).any(|l| l[0] == w[1] && asks_for_strikes(&l) || l[0] == "jack" && l.get(2).is_some_and(|x| x == "with") && l.get(3) == w.get(1));
+                    self.listen(&w[1], number(&w[2]) as u64, &during, for_strikes);
                 }
                 "clear" if w.len() > 1 => writes = self.k.writes.len(),
                 "clear" => { self.jack.clear(); self.starts.clear(); self.heard.clear(); }
@@ -648,7 +706,7 @@ impl<'a> Player<'a> {
                 "audio" => { let late = self.k.starved() - self.late; self.check(&line, late == 0, format!("{late} blocks late")); }
                 "usb" if w[1] == "gets" => self.usb_gets(&w),
                 "jack" | "usb" | "radio" => self.port(&line, &w),
-                "mc" => self.mc(&line, &w),
+                "mc" => { self.calm_since = self.now(); self.mc(&line, &w) }
                 _ => self.judge(&line, &w),
             }
             let now = self.now();
@@ -681,6 +739,11 @@ fn hue(c: u32) -> &'static str {
     else if b >= 1.0 { if g > 0.5 { "cyan" } else if r > 0.7 { "magenta" } else if r > 0.25 { "violet" } else { "blue" } }
     else if r >= 1.0 { if b > 0.4 { "magenta" } else if g > 0.4 { "yellow" } else { "red" } }
     else if b > 0.5 { "cyan" } else if r > 0.5 { "yellow" } else { "green" }
+}
+
+fn asks_for_strikes(w: &[String]) -> bool {
+    let word = |i: usize| w.get(i).map_or("", String::as_str);
+    word(1) == "onsets" || word(1) == "repeats" && number(word(3)) >= SHORTEST_ROUND_MS || matches!(word(1), "has" | "lacks") && (word(4) == "at" || word(2) == "drum" && word(4) != "until")
 }
 
 fn tap_shape(w: &[String]) -> (u64, f32) {
@@ -799,9 +862,9 @@ fn known_already(blank: &Known, order: &Order) -> Option<Known> {
 fn learnt(blank: Known, order: &Order, flash: &[u8]) -> Result<Known, String> {
     let mut p = Player::new(&blank, &order.build.package, flash, false, order.partners)?;
     p.pass(START);
-    for i in 1..=12 { p.pass(900); p.listen("drum", 500, &[words(&format!("during drum tap L{i}"))]); }
+    for i in 1..=12 { p.pass(900); p.listen("drum", 500, &[words(&format!("during drum tap L{i}"))], false); }
     p.pass(900);
-    p.listen("bass", 500, &[words("during bass tap U1 450")]);
+    p.listen("bass", 500, &[words("during bass tap U1 450")], false);
     let base = p.recordings["bass"][0].part(80.0, 450.0).pitch().unwrap_or(32.7);
     let drums = p.recordings["drum"].clone();
     keep_what_is_known(order, base, &drums);

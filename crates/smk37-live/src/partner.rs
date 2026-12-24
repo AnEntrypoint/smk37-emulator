@@ -15,6 +15,7 @@ pub trait Partner {
     fn top(&self) -> u64;
     fn by_radio(&self) -> bool { false }
     fn in_real_time(&self) -> bool { false }
+    fn can_be_copied(&self) -> bool { false }
 }
 
 #[derive(Default)]
@@ -47,6 +48,7 @@ impl StandIn {
 }
 
 impl Partner for StandIn {
+    fn can_be_copied(&self) -> bool { true }
     fn join(&mut self) { self.on = true; self.frames = 0; }
     fn keyboard_restarts(&mut self) { self.frames = 0; self.asked = false; }
     fn top(&self) -> u64 { self.top }

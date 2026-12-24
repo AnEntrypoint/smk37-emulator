@@ -234,6 +234,69 @@ impl Sound {
     }
 }
 
+pub const KEPT_AROUND_MS: f32 = 200.0;
+const LOOKED_AROUND_MS: f32 = 100.0;
+const OFF_THE_GRID_MS: f32 = 10.0;
+const ROUND_IS_WHOLE_MS: f32 = 12.0;
+
+pub struct Around { whole: Sound, lead_ms: f32, length_ms: f32, running: bool, from_ms: f32, to_ms: f32 }
+
+impl Around {
+    pub fn new(before: &[i16], heard: &[i16], after: &[i16], running: bool, calm_before: bool) -> Around {
+        let ms = |s: &[i16]| (s.len() / 2) as f32 * 1000.0 / RATE;
+        let before = &before[before.len().saturating_sub(2 * (KEPT_AROUND_MS * RATE / 1000.0) as usize)..];
+        let whole = Sound(mono(&[before, heard, after].concat()), vec![]);
+        let known = |s: &[i16]| running && ms(s) >= KEPT_AROUND_MS - 1.0;
+        let length_ms = ms(heard);
+        Around {
+            whole, lead_ms: ms(before), length_ms, running,
+            from_ms: if known(before) && calm_before { -LOOKED_AROUND_MS } else { 0.0 },
+            to_ms: length_ms + if known(after) { LOOKED_AROUND_MS } else { 0.0 },
+        }
+    }
+    fn seen(&self, found: Vec<f32>) -> Vec<f32> {
+        let reach = LOOKED_AROUND_MS + ROUND_IS_WHOLE_MS;
+        found.into_iter().map(|at| at - self.lead_ms).filter(|at| (-reach..self.length_ms + reach).contains(at)).collect()
+    }
+    pub fn strikes(&self) -> Vec<f32> { self.seen(self.whole.onsets()) }
+    pub fn strikes_like(&self, one: &Sound) -> Vec<f32> { self.seen(self.whole.onsets_like(one)) }
+    pub fn inside(&self, strikes: &[f32]) -> Vec<f32> { strikes.iter().cloned().filter(|at| (0.0..self.length_ms).contains(at)).collect() }
+
+    fn missing(&self, strikes: &[f32], first: f32, gap: f32, off: f32) -> Vec<f32> {
+        let begin = ((self.from_ms - first) / gap).ceil() as i32;
+        (begin..).map(|i| first + i as f32 * gap).take_while(|at| *at < self.to_ms).filter(|at| strikes.iter().all(|s| (s - at).abs() > off)).collect()
+    }
+
+    pub fn steady(&self, strikes: &[f32], count: usize, gap: f32) -> Result<(), String> {
+        let inside = self.inside(strikes);
+        if !self.running || (count as f32 * gap - self.length_ms).abs() > ROUND_IS_WHOLE_MS {
+            return if every(&inside, count, gap) { Ok(()) } else { Err(String::new()) };
+        }
+        let Some(&first) = inside.first() else { return Err("no strike".into()) };
+        let extra: Vec<f32> = strikes.iter().cloned().filter(|at| (self.from_ms..self.to_ms).contains(at)).filter(|at| {
+            let off = (at - first).rem_euclid(gap);
+            off.min(gap - off) > OFF_THE_GRID_MS
+        }).collect();
+        let missing = self.missing(strikes, first, gap, OFF_THE_GRID_MS);
+        if extra.is_empty() && missing.is_empty() { Ok(()) } else { Err(format!("missing at {missing:.0?}, out of step at {extra:.0?}")) }
+    }
+
+    pub fn in_places(&self, strikes: &[f32], zeros: &[f32], places: &[f32], round: f32, off: f32) -> Result<(), String> {
+        let missing = |zero: f32| places.iter().flat_map(|p| self.missing(strikes, zero + p, round, off)).collect::<Vec<f32>>();
+        let least = zeros.iter().map(|z| missing(*z)).min_by_key(Vec::len).ok_or("no strike to count from")?;
+        if least.is_empty() { Ok(()) } else { Err(format!("missing at {least:.0?}")) }
+    }
+    pub fn comes_again(&self, strikes: &[f32], gap: f32) -> Result<(), String> {
+        let sure: Vec<f32> = strikes.iter().cloned().filter(|at| (self.from_ms..self.to_ms).contains(at)).collect();
+        if sure.is_empty() || self.length_ms < 2.0 * gap - ROUND_IS_WHOLE_MS { return Err("less than two rounds heard".into()); }
+        let there = |at: f32| strikes.iter().any(|s| (s - at).abs() <= ROUND_IS_WHOLE_MS);
+        let alone: Vec<f32> = sure.into_iter().filter(|at| [at - gap, at + gap].into_iter().any(|other| (self.from_ms..self.to_ms).contains(&other) && !there(other))).collect();
+        if alone.is_empty() { Ok(()) } else { Err(format!("not in every round: {alone:.0?}")) }
+    }
+    pub fn length(&self) -> f32 { self.length_ms }
+    pub fn goes_round(&self, round: f32) -> bool { self.running && self.length_ms >= round - ROUND_IS_WHOLE_MS }
+}
+
 pub fn every(found: &[f32], count: usize, gap: f32) -> bool {
     if found.len() < count || found.len() > count + 1 { return false; }
     let began_before = found[0] == 0.0 && found.len() > 1;
@@ -403,6 +466,86 @@ mod tests {
         assert!(every(&s.onsets_like(&hat(77)), 8, 250.0), "{:?}", s.onsets_like(&hat(77)));
         add(&mut s, 0.0, &saw(65.4, 2000.0, 0.05, 6));
         assert!(every(&s.onsets_like(&kick()), 4, 500.0), "{:?}", s.onsets_like(&kick()));
+    }
+
+    fn as_played(s: &Sound) -> Vec<i16> { s.0.iter().flat_map(|v| [(v * 32768.0) as i16; 2]).collect() }
+    fn cut(whole: &Sound, from_ms: f32, length_ms: f32) -> Around {
+        let at = |ms: f32| 2 * (ms * RATE / 1000.0) as usize;
+        let all = as_played(whole);
+        let (from, to) = (at(from_ms), at(from_ms + length_ms));
+        Around::new(&all[..from], &all[from..to], &all[to..to + at(KEPT_AROUND_MS) + 2], true, true)
+    }
+    fn kicks_at(places: impl Iterator<Item = f32>) -> Sound {
+        let mut s = blank(6000.0);
+        for at in places { add(&mut s, at, &kick()); }
+        s
+    }
+    fn four(a: &Around) -> Result<(), String> { a.steady(&a.strikes_like(&kick()), 4, 500.0) }
+    fn at_four_places(a: &Around) -> Result<(), String> {
+        let found = a.strikes_like(&kick());
+        a.in_places(&found, &a.inside(&found), &[0.0, 500.0, 1000.0, 1500.0], 2000.0, 14.0)
+    }
+    const STEPS_OVER_THE_EDGE: std::ops::Range<i32> = -130..130;
+    fn over_the_edge(whole: &Sound) -> impl Iterator<Item = (i32, Around)> + '_ { STEPS_OVER_THE_EDGE.filter(|ms| ms.abs() <= 16 || ms % 9 == 0).map(move |ms| (ms, cut(whole, 2000.0 + ms as f32, 2000.0))) }
+
+    #[test]
+    fn a_whole_loop_is_right_wherever_it_is_cut() {
+        let whole = kicks_at((0..12).map(|i| 500.0 * i as f32));
+        let mut wrong_without_the_margin = 0;
+        for (ms, a) in over_the_edge(&whole) {
+            assert_eq!((four(&a), at_four_places(&a)), (Ok(()), Ok(())), "{ms} {:?}", a.strikes_like(&kick()));
+            wrong_without_the_margin += !every(&whole.part(2000.0 + ms as f32, 4000.0 + ms as f32).onsets_like(&kick()), 4, 500.0) as u32;
+        }
+        assert!(wrong_without_the_margin > 0);
+    }
+
+    #[test]
+    fn a_kick_missing_in_every_round_is_found_at_every_cut() {
+        for gone in 0..4 {
+            let whole = kicks_at((0..12).filter(|i| i % 4 != gone).map(|i| 500.0 * i as f32));
+            for (ms, a) in over_the_edge(&whole) { assert!(four(&a).is_err() && at_four_places(&a).is_err(), "{gone} {ms}"); }
+        }
+    }
+
+    #[test]
+    fn a_kick_missing_in_one_round_only_is_found_while_it_lies_in_sight() {
+        for gone in 4..=8 {
+            let whole = kicks_at((0..12).filter(|i| *i != gone).map(|i| 500.0 * i as f32));
+            for (ms, a) in over_the_edge(&whole) {
+                let at = 500.0 * gone as f32 - 2000.0 - ms as f32;
+                if at > -85.0 && at < 2085.0 { assert!(four(&a).is_err() && at_four_places(&a).is_err(), "{gone} {ms}"); }
+                if at < -115.0 || at > 2115.0 { assert!(four(&a).is_ok(), "{gone} {ms}"); }
+            }
+        }
+    }
+
+    #[test]
+    fn a_round_that_comes_again_is_told_from_one_that_does_not() {
+        let round = [0.0, 380.0, 1100.0, 1250.0];
+        let played = |gone: Option<usize>| kicks_at((0..12).filter(|i| Some(*i) != gone).map(|i| 2000.0 * (i / 4) as f32 + round[i % 4]));
+        for from in [140.0, 380.0, 385.0, 1000.0, 1095.0] {
+            let judged = |gone| { let a = cut(&played(gone), from, 4000.0); a.comes_again(&a.strikes_like(&kick()), 2000.0) };
+            assert_eq!(judged(None), Ok(()), "{from}");
+            for gone in 4..8 { assert!(judged(Some(gone)).is_err(), "{from} {gone}"); }
+        }
+        assert!(cut(&blank(6000.0), 300.0, 4000.0).comes_again(&[], 2000.0).is_err());
+    }
+
+    #[test]
+    fn a_doubled_kick_at_the_edge_stays_two() {
+        let whole = kicks_at((0..12).flat_map(|i| [500.0 * i as f32, 500.0 * i as f32 + 60.0]).filter(|at| at % 2000.0 < 100.0 || at % 500.0 == 0.0));
+        for (ms, a) in over_the_edge(&whole) { assert!(four(&a).is_err(), "{ms} {:?}", a.strikes()); }
+    }
+
+    #[test]
+    fn what_was_done_just_before_or_during_a_recording_asks_nothing_of_its_margins() {
+        let begun = as_played(&kicks_at((4..8).map(|i| 500.0 * i as f32 + 30.0)));
+        let (from, to) = (2 * (2.0 * RATE) as usize, 2 * (4.0 * RATE) as usize);
+        let part = |running, calm| Around::new(&begun[..from], &begun[from..to], &begun[to..], running, calm);
+        assert!(four(&part(false, false)).is_ok() && four(&part(true, false)).is_err());
+        let goes_on = as_played(&kicks_at((4..12).map(|i| 500.0 * i as f32 + 480.0)));
+        let part = |calm| Around::new(&goes_on[..from], &goes_on[from..to], &goes_on[to..], true, calm);
+        assert!(four(&part(false)).is_ok() && four(&part(true)).is_err());
     }
 
     #[test]

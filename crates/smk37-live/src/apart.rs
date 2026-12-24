@@ -14,10 +14,11 @@ pub fn undisturbed<R>(work: impl FnOnce() -> R) -> R {
 pub fn in_a_copy_of_this_process(work: impl FnOnce() -> String) -> Result<String, String> {
     let mut ends = [0i32; 2];
     let child = {
-        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) } != 0 { return Err(format!("no pipe: {}", std::io::Error::last_os_error())); }
         let child = unsafe { libc::fork() };
         if child == 0 {
+            drop(alone);
             unsafe {
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
                 libc::alarm(LONGEST_SECONDS);
@@ -52,6 +53,7 @@ mod tests {
         assert_eq!(there.unwrap(), "[1, 2, 3, 4]");
         assert_eq!(here, [1, 2, 3]);
         assert!(in_a_copy_of_this_process(|| panic!("no")).is_err());
+        assert_eq!(in_a_copy_of_this_process(|| in_a_copy_of_this_process(|| "inner".into()).unwrap()).unwrap(), "inner");
         let long = in_a_copy_of_this_process(|| "x".repeat(1_000_000)).unwrap();
         assert_eq!(long.len(), 1_000_000);
     }
