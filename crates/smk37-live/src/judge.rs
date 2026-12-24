@@ -353,6 +353,7 @@ mod tests {
         let late = |by: f32| drawn(2000.0, move |t| if t * 1000.0 < by { 0.0 } else { 0.3 * (TAU * 700.0 * t).sin() });
         let trembling = shaped(|t| 0.55 + 0.45 * (TAU * 2.0 * t).sin());
         let pumped = shaped(|t| if t % 0.5 < 0.2 { 0.01 } else { 1.0 });
+        let pumped_at = |every: f32, closed: f32, later: f32| drawn(2000.0, move |t| 0.1 * saw(262.0, 30, t) * if (t + later) % every < closed { 0.01 } else { 1.0 });
         let half = shaped(|t| if t < 1.0 { 1.0 } else { 0.0 });
         let rising = shaped(|t| (t * 1.5).min(1.0));
         let blips = |gap: f32| { let mut s = drawn(2000.0, |_| 0.0); for i in 0..(2000.0 / gap) as usize { laid(&mut s, 20.0 + i as f32 * gap, &blip()); } s };
@@ -363,6 +364,7 @@ mod tests {
             ("x silent", vec![none.clone()], vec![plain.clone()], none.clone()),
             ("x never clips", vec![plain.clone()], vec![bright_enough_to_clip()], none.clone()),
             ("x all-different", vec![dull.clone(), bright.clone()], vec![plain.clone(), plain.clone()], none.clone()),
+            ("x all-different", vec![pumped_at(0.5, 0.2, 0.0), pumped_at(0.25, 0.1, 0.0)], vec![pumped_at(0.5, 0.2, 0.0), pumped_at(0.5, 0.2, 0.25)], none.clone()),
             ("x starts within 15", vec![late(5.0)], vec![late(40.0)], none.clone()),
             ("x moves more than a", vec![trembling.clone()], vec![plain.clone()], plain.clone()),
             ("x moves", vec![trembling.clone()], vec![plain.clone()], none.clone()),
@@ -398,6 +400,20 @@ mod tests {
         }
     }
     fn bright_enough_to_clip() -> Vec<i16> { drawn(200.0, |t| if (TAU * 200.0 * t).sin() > 0.0 { 1.0 } else { -1.0 }) }
+
+    #[test]
+    fn a_round_fits_in_the_order_of_its_places() {
+        assert!(fits_round(&[100.0, 400.0, 600.0], &[0.0, 300.0, 500.0], 2000.0));
+        assert!(fits_round(&[1700.0, 0.0, 200.0], &[0.0, 300.0, 500.0], 2000.0));
+        assert!(!fits_round(&[100.0, 300.0, 600.0], &[0.0, 300.0, 500.0], 2000.0));
+    }
+
+    #[test]
+    fn the_difference_told_has_its_sign() {
+        let (loud, soft) = (drawn(500.0, |t| 0.2 * saw(261.63, 1, t)), drawn(500.0, |t| 0.1 * saw(261.63, 1, t)));
+        assert!(heard(&[&loud], &soft, "x level over a by 6").1.ends_with("+6.02"), "{}", heard(&[&loud], &soft, "x level over a by 6").1);
+        assert!(heard(&[&soft], &loud, "x level under a by 6").1.ends_with("-6.02"));
+    }
 
     #[test]
     fn every_measure_keeps_to_its_bounds() {

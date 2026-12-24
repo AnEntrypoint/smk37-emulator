@@ -3,14 +3,14 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['crates/smk37-live/src/hear.rs', 'crates/smk37-live/src/judge.rs', 'crates/smk37-live/src/faults.rs', 'crates/smk37-live/src/cases.rs', 'crates/smk37-live/cases/ears.case', '.github/workflows/ears.yml']
+    paths: ['crates/smk37-live/src/hear.rs', 'crates/smk37-live/src/judge.rs', 'crates/smk37-live/src/faults.rs', 'crates/smk37-live/src/cases.rs', 'crates/smk37-live/cases/**', '.github/workflows/ears.yml']
 concurrency: {group: 'ears-${{ github.ref }}', cancel-in-progress: true}
 defaults: {run: {shell: bash}}
 permissions: {contents: read, actions: read}
 jobs:
   drums:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 25
     env: {GH_TOKEN: '${{ github.token }}'}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -32,7 +32,7 @@ jobs:
           jq -r '.cases[] | "\(.case): \(if .right then "right" elif (.wrong | length) > 0 then "WRONG" else "not known" end)", (.wrong[], .not_known[] | "  \(.at_ms) ms \(.what)")' heard.json
           jq -e '.wrong == 0 and ([.cases[] | select(.not_known | length > 0) | .case] - ["a-turned-kick-is-heard-or-not-known"] == [])' heard.json
       - run: |
-          target/release/smk37 "$(jq -r .folder fetched.json)" run crates/smk37-live/cases/ears.case --cases nothing_else --plant all --out planted --json > planted.json || true
+          target/release/smk37 "$(jq -r .folder fetched.json)" run crates/smk37-live/cases/planted.case --cases nothing_else --plant all --out planted --json > planted.json || true
           jq -r '.cases[] | select(.case == "a-control-that-does-nothing-is-heard") | .wrong[], (.faults[] | "\(.fault): \(.by | map(.kind + " " + .line) | join(" | ")) \(.stopped // "")")' planted.json
           jq -e '[.cases[] | select(.case == "a-control-that-does-nothing-is-heard") | .faults[] | select(.fault | startswith("still")) | any(.by[]; .kind == "heard")] | length == 2 and all' planted.json
           jq -e '[.cases[] | select(.case == "a-check-that-sees-nothing") | .faults[] | select(.fault == "still K4") | .caught] == [false]' planted.json

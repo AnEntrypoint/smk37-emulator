@@ -234,8 +234,13 @@ impl Sound {
         (0..((length - start) / every_ms + 0.01) as usize).map(|i| trough(start + i as f32 * every_ms)).unzip()
     }
     pub fn course_apart(&self, other: &Sound) -> f32 {
-        let (a, b): (Vec<f32>, Vec<f32>) = self.levels(20.0).into_iter().zip(other.levels(20.0)).map(|(a, b)| (a.max(QUIETEST_DB), b.max(QUIETEST_DB))).unzip();
-        (0..a.len()).map(|shift| (0..a.len()).map(|i| (a[i] - b[(i + shift) % b.len()]).abs()).sum::<f32>() / a.len() as f32).fold(f32::MAX, f32::min)
+        let round: Vec<f32> = other.0.iter().chain(other.0.iter().take((20.0 * RATE / 1000.0) as usize)).cloned().collect();
+        let levels = |s: &Sound| s.levels(20.0).into_iter().map(|v| v.max(QUIETEST_DB)).collect::<Vec<f32>>();
+        let a = levels(self);
+        [0.0, 5.0, 10.0, 15.0].iter().map(|later| {
+            let b: Vec<f32> = levels(&Sound(round.clone(), vec![]).part(*later, 1e9)).into_iter().take(a.len()).collect();
+            (0..a.len().min(b.len())).map(|shift| a.iter().zip(b.iter().cycle().skip(shift)).map(|(a, b)| (a - b).abs()).sum::<f32>() / a.len() as f32).fold(f32::MAX, f32::min)
+        }).fold(f32::MAX, f32::min)
     }
     pub fn dips_after(&self, kicks: &[f32]) -> Vec<f32> {
         kicks.windows(2).filter(|k| k[1] - k[0] > 340.0).map(|k| self.part(k[1] - 60.0, k[1]).loudness() - self.part(k[0] + 200.0, k[0] + 280.0).loudness()).collect()

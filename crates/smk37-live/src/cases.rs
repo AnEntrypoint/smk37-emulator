@@ -42,6 +42,7 @@ const LIGHT_SETTLES_MS: u64 = 40;
 const LIGHT_LOOK_MS: u64 = 10;
 const CLICKS_SURELY_SEEN: i32 = 12;
 const KINDS_OF_CHECKS: [&str; 5] = ["heard", "sent", "lit", "stored", "shown"];
+const CLICK_USUALLY_MS: u64 = 30;
 const KNOB_USUALLY_WITHIN: f32 = 1.05;
 const HALF_A_TENTH: f32 = 0.05;
 const CLICKS_OF_A_WRONG_KNOB: i32 = 24;
@@ -664,7 +665,7 @@ impl<'a> Player<'a> {
                     self.calm_since = self.now();
                     self.pass(200);
                 }
-                "turn" => { let (clicks, over) = (number(&w[2]) as i32, number(&w[4]) as u64); self.turn(dial_index(&w[1]), clicks, over); }
+                "turn" => { let clicks = number(&w[2]) as i32; let over = w.get(4).map_or(CLICK_USUALLY_MS * clicks.unsigned_abs() as u64, |ms| number(ms) as u64); self.turn(dial_index(&w[1]), clicks, over); }
                 "dial" => self.dial(&line, dial_index(&w[1]), &w[2]),
                 "fader" if self.lets_through(&w[1], true).is_none() => self.pass(200),
                 "fader" => {

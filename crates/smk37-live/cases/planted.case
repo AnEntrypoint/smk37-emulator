@@ -1,0 +1,21 @@
+case a-control-that-does-nothing-is-heard
+covers ears
+in S
+listen plain 800
+during plain tap U13 500
+fader F1 600
+fader F1 0
+fader F1 200
+wait 300
+listen low 800
+during low tap U13 500
+low level under plain by 6
+
+case a-check-that-sees-nothing
+covers ears
+in S
+dial K4 -60
+wait 300
+listen dark 800
+during dark tap U13 500
+dark sound
