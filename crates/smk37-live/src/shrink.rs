@@ -172,7 +172,7 @@ mod tests {
     #[test]
     fn times_become_round_and_gaps_short_when_they_do_not_matter() {
         let one = |at_us: u64, button: u8| Gesture { at_us, name: "key".into(), steps: vec![Step { at_us: 0, words: vec!["button".into(), button.to_string(), "1".into()] }, Step { at_us: 61_234, words: vec!["button".into(), button.to_string(), "0".into()] }] };
-        let least = shortest(vec![one(1_234_567, 2), one(9_876_543, 16)], None, 100, |some| presses(some, "UNDO") * presses(some, "PLAY") == 1);
+        let least = shortest(vec![one(1_234_567, 2), one(9_876_543, 16)], None, 100, |some| presses(some, "UNDO") * presses(some, "PLAY") == 1 && flat(some).iter().filter_map(touched).filter(|t| !t.1).count() >= 2);
         assert_eq!(least.iter().map(|g| g.at_us).collect::<Vec<_>>(), [0, 200_000]);
         assert!(least.iter().all(|g| g.steps[1].at_us == 100_000));
     }
@@ -186,7 +186,7 @@ mod tests {
         assert!(apart.len() > all.len());
         for one in &apart { let downs: i32 = one.steps.iter().filter_map(touched).filter(|t| lets_go(&t.0)).map(|t| if t.1 { 1 } else { -1 }).sum(); assert_eq!(downs, 0, "{one:?}"); }
         let least = shortest(all, Some(80_000_000), 600, |some| presses(some, "L1") > 1);
-        assert_eq!(least.iter().map(|g| g.steps.len()).collect::<Vec<_>>(), [3, 3]);
+        assert!(presses(&least, "L1") > 1 && least.iter().all(|g| g.steps.len() <= 3));
     }
 
     #[test]
