@@ -1,7 +1,7 @@
 use crate::boot;
 use crate::builds::{self, Build};
 use crate::crew;
-use crate::keyboard::{CHIP_EVERY_FIRMWARE_KNOWS, Handover, Keyboard, Setup, Write, PATCH};
+use crate::keyboard::{CHIP_EVERY_FIRMWARE_KNOWS, Handover, Keyboard, Setup, Write, OCTAVE_DOWN, OCTAVE_UP, PATCH};
 use crate::picture;
 use crate::update::{self, Served};
 use fm1_soc::{fwsc, Action};
@@ -28,12 +28,14 @@ const KEPT_BY_EVERY_LOADER: Span = 0xC0000..FLASH;
 const SETTINGS_OF_THE_MAKER: Span = 0x9D000..0xC0000;
 const ANOTHER_OWNER: (usize, &[u8]) = (0xC2000, b"FELU");
 const CALIBRATED: &[u8] = b"trimdat\0";
+const WHEELS_OF_THIS_KEYBOARD: Span = 0xC2060..0xC2086;
+const SETS_OF_OURS: Span = 0xEB000..0xF4000;
+const STORES_SETS: &str = "store_writer";
 const COPY_HEAD: usize = 16;
 const COPY_SPAN: Span = CALIBRATION_COPY..CALIBRATION_COPY + COPY_HEAD + 0x22C;
 const RESTORED: Span = 0x4000..FLASH;
 const PROGRAM_AND_SETTINGS: Span = 0x4000..0xC0000;
-const SOUNDS_OF_V016: Span = 0xF4000..0xFE000;
-const BACK_AFTER_A_RESTORE: [Span; 4] = [BOOTLOADER, DATA_OF_V016, SOUNDS_OF_V016, CALIBRATION_COPY..FLASH];
+const BACK_AFTER_A_RESTORE: [Span; 2] = [BOOTLOADER, KEPT_BY_EVERY_LOADER];
 const APPLICATION: Span = 0x4000..0x93000;
 const BODY: Span = 0x4000..0x9D000;
 const COMMIT: Span = 0x91000..0x92000;
@@ -244,7 +246,13 @@ impl Installed {
 
 fn has(flash: &[u8], at: usize, what: &[u8]) -> bool { flash[at..at + what.len()] == *what }
 
-struct Bench { setup: Setup, another_bootloader: &'static [u8], ours_is_our_own: bool, all: [Named; 4], lived_in: Vec<u8> }
+struct Bench { setup: Setup, another_bootloader: &'static [u8], ours_is_our_own: bool, ours_stores_sets: bool, all: [Named; 4], lived_in: Vec<u8> }
+
+fn give_it_wheels_of_its_own(flash: &mut [u8]) {
+    for (i, value) in flash[WHEELS_OF_THIS_KEYBOARD].iter_mut().enumerate() { *value = value.wrapping_add(1 + i as u8 % 5); }
+}
+
+fn not_back(home: &[u8], restored: &[u8]) -> Vec<usize> { BACK_AFTER_A_RESTORE.into_iter().flat_map(|span| changed_in(span, home, restored)).collect() }
 
 fn curves_of_this_keyboard() -> Vec<u8> {
     let mut flash = vec![0xFF; FLASH];
@@ -281,6 +289,7 @@ impl Bench {
         part.expect("its second start writes a calibration, the maker's curves and not this keyboard's own", flash[CALIBRATION_RECORD].ends_with(CALIBRATED) && flash[CALIBRATION_RECORD] != curves_of_this_keyboard()[..]);
         part.expect("its second start writes an address for the radio", flash[ADDRESS_AND_SUM].iter().any(|b| *b != 0xFF));
         flash[CALIBRATION_RECORD].copy_from_slice(&curves_of_this_keyboard());
+        give_it_wheels_of_its_own(&mut flash);
         Ok((flash, part))
     }
 
@@ -323,6 +332,26 @@ impl Bench {
         let touched: Vec<usize> = k.touched.iter().copied().filter(|at| self.ours_is_our_own || !SETTINGS_OF_MELODEES.contains(at)).collect();
         if which == OURS { part.expect(format!("{label}: its start leaves the guarded sectors alone {}", sectors(touched.clone())), touched.is_empty()); }
         Ok(k.flash())
+    }
+
+    fn stores_a_set(&self, flash: &[u8], foreign: bool, part: &mut Part) -> Result<Vec<u8>, String> {
+        if !self.ours_stores_sets { part.fact("a_set_of_ours", "this build stores none"); return Ok(flash.to_vec()); }
+        let mut k = Keyboard::on(&self.all[OURS].package, Some(flash), self.setup_with(foreign))?;
+        started(&mut k, STARTED_AFTER_MS)?;
+        k.act(Action::Enc { enc: 0, clicks: 5 });
+        rest(&mut k, 500)?;
+        for b in [OCTAVE_DOWN, OCTAVE_UP] { k.button(b, true); }
+        rest(&mut k, 1300)?;
+        for b in [OCTAVE_DOWN, OCTAVE_UP] { k.button(b, false); }
+        for clicks in [20, -20] { k.act(Action::Enc { enc: 7, clicks }); rest(&mut k, 500)?; }
+        k.button(OCTAVE_UP, true);
+        rest(&mut k, 100)?;
+        k.button(OCTAVE_UP, false);
+        started(&mut k, 3000)?;
+        let with_the_set = k.flash();
+        let written = changed_in(0..FLASH, flash, &with_the_set);
+        part.expect(format!("ours stores a set, in its own sectors only {}", sectors(written.clone())), !written.is_empty() && written.iter().all(|at| SETS_OF_OURS.contains(at)));
+        Ok(with_the_set)
     }
 
     fn stage(&self, from: usize, flash: &[u8], to: usize, stream: &[u8], foreign: bool, part: &mut Part) -> Result<Option<(Vec<u8>, Handover)>, String> {
@@ -475,6 +504,7 @@ impl Bench {
             all.push(there);
             let ours = self.install(d.via, &visited, OURS, d.foreign, &mut part)?.ok_or(format!("{via} refuses ours"))?;
             let running = self.boots("ours", OURS, &ours.after, d.foreign, &mut part)?;
+            let running = self.stores_a_set(&running, d.foreign, &mut part)?;
             all.push(ours);
             part.fact("data_of_v016_changed_on_the_way", sectors(changed_in(DATA_OF_V016, &home, &running)));
             part.expect("pairing and calibration come through the whole way", running[PAIRING_AND_CALIBRATION] == home[PAIRING_AND_CALIBRATION]);
@@ -491,12 +521,13 @@ impl Bench {
                 Err(why) => part.fact("without_a_restore", why),
             }
 
+            part.fact("the_restore", "the backup from 0x4000 on laid into the flash in one piece; no restore script is played");
             let mut restored = running;
             restored[RESTORED].copy_from_slice(&home[RESTORED]);
             for start in ["first start after the restore", "second start after the restore"] {
                 restored = self.boots(start, STOCK, &restored, d.foreign, &mut part)?;
-                let other: Vec<usize> = BACK_AFTER_A_RESTORE.into_iter().flat_map(|span| changed_in(span, &home, &restored)).collect();
-                part.expect(format!("{start}: bootloader, pairing, calibration, data and sounds are as before {}", sectors(other.clone())), other.is_empty());
+                let other = not_back(&home, &restored);
+                part.expect(format!("{start}: bootloader, pairing, calibration, wheels, data and sounds are as before {}", sectors(other.clone())), other.is_empty());
             }
             Ok::<(), String>(())
         })();
@@ -552,7 +583,7 @@ fn installs(order: &Order, folder: &str) -> Result<Vec<Part>, String> {
     if folder != KEPT_HERE && !Path::new(folder).is_dir() { return Err(format!("{folder} is not a folder; --against {KEPT_HERE} takes the tool's own copies")); }
     let kept = |name, original: &Original| Ok::<_, String>(Named { name, package: package_from(folder, original)? });
     let another_bootloader = match order.setup.bootloader { Some(given) => given, None => bootloader_from(KEPT_HERE)?.leak() };
-    let mut bench = Bench { another_bootloader, ours_is_our_own: !order.build.symbols.is_empty(), setup: Setup { chip: Some(CHIP_EVERY_FIRMWARE_KNOWS), ..order.setup }, lived_in: vec![], all: [Named { name: "ours", package: order.build.package.clone() }, kept("V016", &V016)?, kept("SMK-dee", &DEE)?, kept("Melodee", &MELODEE)?] };
+    let mut bench = Bench { another_bootloader, ours_is_our_own: !order.build.symbols.is_empty(), ours_stores_sets: format!("{:?}", order.build.symbols).contains(STORES_SETS), setup: Setup { chip: Some(CHIP_EVERY_FIRMWARE_KNOWS), ..order.setup }, lived_in: vec![], all: [Named { name: "ours", package: order.build.package.clone() }, kept("V016", &V016)?, kept("SMK-dee", &DEE)?, kept("Melodee", &MELODEE)?] };
     for (which, named) in bench.all.iter().enumerate() { bench.fresh(which).map_err(|why| format!("{}: {why}", named.name))?; }
     let (lived_in, first) = bench.after_a_first_start_of_v016()?;
     bench.lived_in = lived_in;
@@ -603,6 +634,17 @@ pub fn run(order: &Order, k: &mut Keyboard) -> Result<(bool, String, Value), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_restore_without_the_wheels_of_this_keyboard_is_seen() {
+        let of_v016 = vec![9; FLASH];
+        let mut home = of_v016.clone();
+        give_it_wheels_of_its_own(&mut home);
+        assert!(not_back(&home, &home).is_empty());
+        let mut restored = home.clone();
+        restored[WHEELS_OF_THIS_KEYBOARD].copy_from_slice(&of_v016[WHEELS_OF_THIS_KEYBOARD]);
+        assert_eq!(not_back(&home, &restored), [0xC2000]);
+    }
 
     #[test]
     fn cuts_are_spread_over_the_way() {

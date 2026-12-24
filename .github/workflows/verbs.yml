@@ -50,7 +50,7 @@ jobs:
   flash:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -78,6 +78,24 @@ jobs:
           cp ~/.cache/smk37/originals/*.fwsc "$RUNNER_TEMP/damaged/"
           printf 'broken' | dd of="$RUNNER_TEMP/damaged/smk-dee.fwsc" bs=1 seek=300000 conv=notrunc status=none
           ends 1 "$beta" flash --against "$RUNNER_TEMP/damaged" --cuts 1
+  ours:
+    name: our newest build, there and back (${{ matrix.way || 'quick flash' }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions: {contents: read, actions: read}
+    strategy:
+      fail-fast: false
+      matrix:
+        way: ['', '--erase-ms 300']
+    env: {GH_TOKEN: '${{ github.token }}'}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: tool, path: '${{ runner.temp }}'}
+      - run: |
+          chmod +x "$RUNNER_TEMP/smk37"
+          "$RUNNER_TEMP/smk37" fetch --json | tee fetched.json
+          "$RUNNER_TEMP/smk37" "$(jq -r .folder fetched.json)" flash --against shelf --cuts 3 ${{ matrix.way }}
   delay:
     needs: build
     runs-on: ubuntu-24.04
