@@ -74,6 +74,7 @@ impl Sound {
     }
     fn rang_before(&self) -> bool { self.1.len() == HEARD_BEFORE && !Sound(self.1.clone(), vec![]).silent() }
     pub fn stereo(from: &[i16]) -> Sound { Sound(mono(from), vec![]) }
+    pub fn side(from: &[i16]) -> Sound { Sound(from.chunks_exact(2).map(|s| (s[0] as f32 - s[1] as f32) / 65536.0).collect(), vec![]) }
     pub fn after(before: &[i16], from: &[i16]) -> Sound { Sound(mono(from), mono(&before[before.len().saturating_sub(2 * HEARD_BEFORE)..])) }
     pub fn part(&self, from_ms: f32, to_ms: f32) -> Sound {
         let at = |ms: f32| ((ms * RATE / 1000.0) as usize).min(self.0.len());
@@ -243,18 +244,48 @@ impl Sound {
         let mean = steps.iter().sum::<f32>() / steps.len().max(1) as f32;
         (steps.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / steps.len().max(1) as f32).sqrt()
     }
+    pub fn length(&self) -> f32 {
+        let levels = self.levels(LENGTH_STEP_MS);
+        let top = levels.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or((0, -90.0), |(i, v)| (i, *v));
+        let end = levels.iter().rposition(|v| *v > top.1 - LENGTH_ENDS_BELOW_THE_TOP_DB).unwrap_or(top.0);
+        (end + 1 - top.0) as f32 * LENGTH_STEP_MS
+    }
+    fn time_between_strikes(&self) -> Option<f32> {
+        let mut gaps: Vec<f32> = self.onsets().windows(2).map(|w| w[1] - w[0]).collect();
+        gaps.sort_by(f32::total_cmp);
+        gaps.get(gaps.len() / 2).cloned()
+    }
+    pub fn measure(&self, what: &str, side: &Sound) -> Option<f32> {
+        if self.silent() { return None; }
+        match what {
+            "level" => Some(self.loudness()),
+            "brightness" => Some(self.brightness().log2()),
+            "pitch" => self.pitch().map(|hz| 12.0 * hz.log2()),
+            "repeats" => Some(self.onsets().len() as f32),
+            "time" => self.time_between_strikes(),
+            "length" => Some(self.length()),
+            "width" => Some(side.loudness() - self.loudness()),
+            "movement" => Some(self.movement()),
+            _ => None,
+        }
+    }
     pub fn colour_moves(&self) -> f32 {
         let steps: Vec<f32> = self.0.chunks_exact(8192).map(|c| Sound(c.to_vec(), vec![])).filter(|s| !s.silent()).map(|s| s.brightness().log2()).collect();
         steps.iter().cloned().fold(f32::MIN, f32::max) - steps.iter().cloned().fold(f32::MAX, f32::min)
     }
 }
 
-pub const KEPT_AROUND_MS: f32 = 200.0;
+pub const MEASURES: [(&str, &str); 8] = [("level", "dB"), ("brightness", "octaves"), ("pitch", "semitones"), ("repeats", "strikes"), ("time", "ms"), ("length", "ms"), ("width", "dB"), ("movement", "dB")];
+const LENGTH_ENDS_BELOW_THE_TOP_DB: f32 = 20.0;
+const LENGTH_STEP_MS: f32 = 10.0;
+
+pub const KEPT_AROUND_MS: f32 = 260.0;
 const LOOKED_AROUND_MS: f32 = 100.0;
 const OFF_THE_GRID_MS: f32 = 10.0;
 const ROUND_IS_WHOLE_MS: f32 = 12.0;
 
 const LEVEL_OVER_MS: f32 = 40.0;
+const WITHIN_ONE_NOTE_MS: f32 = 100.0;
 const QUIETEST_DB: f32 = -60.0;
 const LAID_OVER_MS: f32 = 120.0;
 const LAID_BESIDE_MS: f32 = 22.0;
@@ -377,6 +408,11 @@ impl Around {
         found.into_iter().map(|at| at - self.lead_ms).filter(|at| (-reach..self.length_ms + reach).contains(at)).collect()
     }
     pub fn strikes(&self) -> Vec<f32> { self.seen(self.whole.onsets()) }
+    pub fn notes(&self) -> Vec<f32> {
+        let mut found: Vec<f32> = vec![];
+        for at in self.strikes() { if self.grows_louder_at(at) || found.last().map_or(true, |last| at - last > WITHIN_ONE_NOTE_MS) { found.push(at); } }
+        found
+    }
     pub fn strikes_like(&self, one: &Sound) -> Vec<f32> { self.seen(self.whole.onsets_like(one)) }
     pub fn strikes_of(&self, drum: &Drum, as_it_stands: bool) -> Vec<(f32, Certainty)> {
         let laid = drum.repeats.then(|| Laid::over(&self.whole, drum));
@@ -642,6 +678,23 @@ mod tests {
         for i in 0..12 { add(&mut s, 500.0 * i as f32, &kick()); }
         assert_eq!(dips(&s).len(), 3);
         assert!(dips(&s).iter().all(|d| *d >= 3.0), "{:?}", dips(&s));
+    }
+
+    #[test]
+    fn a_change_of_colour_inside_a_note_is_no_second_note() {
+        let note = |second_louder: f32| {
+            let mut s = blank(6000.0);
+            for i in 0..12 {
+                add(&mut s, 500.0 * i as f32, &bass(262.0, 60.0));
+                let mut second = bass(1400.0, 60.0);
+                for v in &mut second.0 { *v *= second_louder; }
+                add(&mut s, 500.0 * i as f32 + 58.0, &second);
+            }
+            cut(&s, 1900.0, 2000.0)
+        };
+        assert!(note(0.8).strikes().len() > note(0.8).notes().len());
+        assert_eq!(note(0.8).inside(&note(0.8).notes()).len(), 4);
+        assert_eq!(note(2.5).inside(&note(2.5).notes()).len(), 8);
     }
 
     #[test]

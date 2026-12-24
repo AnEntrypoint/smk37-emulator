@@ -1,0 +1,28 @@
+name: changed
+on:
+  push:
+    branches: [main]
+    paths: ['crates/smk37-live/src/cases.rs', 'crates/smk37-live/src/judge.rs', 'crates/smk37-live/src/faults.rs', 'crates/smk37-live/src/hear.rs', '.github/workflows/changed.yml']
+concurrency: {group: changed, cancel-in-progress: true}
+permissions: {contents: read}
+jobs:
+  lines:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      SINCE: ${{ github.event.before }}
+    steps:
+      - run: echo "END=$(($(date +%s) + 270))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with: {fetch-depth: 30}
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with: {repository: AnEntrypoint/SMK-420, path: audit, sparse-checkout: instrument/audit/mutation}
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry
+            quick
+          key: changed-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: changed-${{ hashFiles('Cargo.lock') }}-
+      - continue-on-error: true
+        run: timeout 280 python3 audit/instrument/audit/mutation/lines.py . "$SINCE" "$END"

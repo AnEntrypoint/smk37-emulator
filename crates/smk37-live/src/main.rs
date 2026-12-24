@@ -9,6 +9,7 @@ use smk37_live::real_partner::{Poor, RealPartner};
 use smk37_live::agreement::Told;
 use smk37_live::right_of_way::Playing;
 use smk37_live::session::Session;
+use smk37_live::faults::Fault;
 use smk37_live::{cases, chip, compare, delay, flash, load, meet, play, random, right_of_way, steps, time};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -27,6 +28,9 @@ firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; with
       --between command    done before every case, to start that program anew
       --restart command    what the line mc restarts does; --loss share for a poor link,
       --stalls share       of packets after which nothing gets through for up to 150 ms
+      --plant still|all    play every right case again with each control it works held still; all: also exchanged with
+                           its neighbour, and its release swallowed; says by what the fault was caught, or missed
+      --fault \"still K4\"   play with this one fault: still, exchange K4 K5, swallow L1
   random               play at random and find what breaks it, --seed n --runs n --seconds n
   cases                list them
   shot [steps]         a picture of screen and pads after the steps, or --at ms
@@ -66,7 +70,7 @@ firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; with
 exit code 0: right, 1: something is wrong, 2: it could not run";
 
 const VERBS: [&str; 15] = ["flash", "delay", "time", "compare", "play", "run", "cases", "shot", "listen", "load", "random", "link", "probe", "fetch", "help"];
-const TAKES_A_VALUE: [&str; 34] = ["--from", "--turn", "--uneven", "--stalls", "--restart", "--bootloader", "--faults", "--against", "--cuts", "--erase-ms", "--limit", "--script", "--listing", "--disassembly", "--read", "--floats", "--times", "--within", "--mc420", "--midi", "--seconds", "--share", "--players", "--at", "--out", "--loss", "--flash", "--modules", "--interval", "--cases", "--symbols", "--seed", "--runs", "--between"];
+const TAKES_A_VALUE: [&str; 36] = ["--plant", "--fault", "--from", "--turn", "--uneven", "--stalls", "--restart", "--bootloader", "--faults", "--against", "--cuts", "--erase-ms", "--limit", "--script", "--listing", "--disassembly", "--read", "--floats", "--times", "--within", "--mc420", "--midi", "--seconds", "--share", "--players", "--at", "--out", "--loss", "--flash", "--modules", "--interval", "--cases", "--symbols", "--seed", "--runs", "--between"];
 const FAULTS_WITHIN_SECONDS: u64 = 60;
 const MISSES_TOLD: usize = 10;
 const USB_RATE: u32 = 48_000;
@@ -162,7 +166,9 @@ fn run_cases(asked: &Asked) -> Result<Answer, String> {
     let poor = Poor { loss: asked.number("--loss")?.unwrap_or(0.0), stalls: asked.number("--stalls")?.unwrap_or(0.0) };
     let restart = asked.value("--restart").map(str::to_string);
     let partners = || -> Box<dyn Partner> { match &way { Some(way) => Box::new(RealPartner::new(way.clone(), poor, restart.clone(), told)), None => Box::new(StandIn::default()) } };
-    let order = cases::Order { battery: asked.has("--battery"), bootloader: asked.bootloader()?, examine: asked.examination.get().copied(), again: asked.again(&build), build: &build, shelf: &shelf, wanted, share, players, results: asked.results(), partners: &partners, quiet: asked.has("--json"), between: asked.value("--between").map(String::from) };
+    let plant = match asked.value("--plant") { None => None, Some("still") => Some(cases::Planted::Still), Some("all") => Some(cases::Planted::All), Some(other) => return Err(format!("--plant {other}: still or all")) };
+    if plant.is_some() && way.is_some() { return Err("faults are planted only with the stand-in for the MC-420, not with a real one".into()); }
+    let order = cases::Order { battery: asked.has("--battery"), bootloader: asked.bootloader()?, examine: asked.examination.get().copied(), again: asked.again(&build), build: &build, shelf: &shelf, wanted, share, players, results: asked.results(), partners: &partners, quiet: asked.has("--json"), between: asked.value("--between").map(String::from), plant, fault: asked.value("--fault").map(Fault::read).transpose()? };
     let (right, json) = cases::run(&order)?;
     Ok(Answer { right, text: String::new(), json })
 }
