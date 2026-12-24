@@ -94,6 +94,16 @@ impl Longest {
     }
 }
 
+pub struct Meter { costs: Costs, longest: Longest, pretended: f64 }
+
+impl Meter {
+    pub fn of(build: &Build) -> Result<Meter, String> { Ok(Meter { costs: Costs::of(build)?, longest: Longest::default(), pretended: 0.0 }) }
+    pub fn begin(&mut self, k: &mut Keyboard) { (self.longest, self.pretended) = (Longest { blocks: self.costs.blocks(k), sums: self.costs.sums(k), ..Longest::default() }, 0.0); }
+    pub fn look(&mut self, k: &mut Keyboard) { self.longest.look(k, &self.costs); }
+    pub fn longest_us(&self) -> f64 { self.longest.near.max(self.longest.far.unwrap_or(0.0)).max(self.pretended) }
+    pub fn pretend(&mut self, us: f64) { self.pretended = us; }
+}
+
 fn tap(k: &mut Keyboard, button: u8) { k.button(button, true); k.wait(60); k.button(button, false); k.wait(60); }
 fn turn(k: &mut Keyboard, knob: u8, clicks: i32) { for _ in 0..clicks.abs() { k.act(Action::Enc { enc: knob, clicks: clicks.signum() }); k.wait(8); } }
 

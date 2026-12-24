@@ -1,0 +1,89 @@
+name: random
+on:
+  workflow_dispatch:
+    inputs:
+      firmware: {description: 'number of a firmware run of SMK-420; empty for the newest green one'}
+      minutes: {description: 'how long each machine plays', default: '30'}
+      machines: {description: 'JSON list of machines, at most four', default: '[0, 1, 2, 3]'}
+      seconds: {description: 'how long one play lasts', default: '60'}
+      setups: {description: 'S, K, M, A', default: 'S,K,M,A'}
+      limit: {description: 'no block longer than this many us; empty for no limit'}
+      prove: {type: boolean, default: false, description: 'plant one fault for every check instead of playing'}
+  schedule:
+    - cron: '17 21 * * *'
+  push:
+    branches: [main, 'trial-random*']
+    paths: ['crates/smk37-live/src/random.rs', 'crates/smk37-live/src/truths.rs', 'crates/smk37-live/src/hands.*', 'crates/smk37-live/src/shrink.rs', 'crates/smk37-live/src/written.rs', '.github/workflows/random.yml']
+concurrency: {group: 'random-${{ github.ref }}-${{ github.event_name }}', cancel-in-progress: true}
+permissions: {contents: read, actions: read}
+env: {GH_TOKEN: '${{ github.token }}', SMK420: AnEntrypoint/smk37-instrument}
+jobs:
+  tool:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs: {firmware: '${{ steps.which.outputs.firmware }}'}
+    env: {CARGO_TERM_COLOR: never}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: random-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: random-${{ hashFiles('Cargo.lock') }}-
+      - run: cargo test --release --locked -p smk37-live --lib -- hands shrink written truths random
+      - run: cargo build --release --locked -p smk37-live
+      - id: which
+        env: {ASKED: '${{ inputs.firmware }}'}
+        run: |
+          run=${ASKED:-$(gh run list --repo "$SMK420" --workflow firmware.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId')}
+          echo "firmware=$run" | tee -a "$GITHUB_OUTPUT"
+          echo "commit=$(gh run view "$run" --repo "$SMK420" --json headSha --jq .headSha)" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with: {repository: '${{ env.SMK420 }}', ref: '${{ steps.which.outputs.commit }}', path: smk420}
+      - run: |
+          rm -f target/release/glass_read
+          cd smk420
+          [ -f instrument/screen/glass_read.c ] || { echo "this firmware is older than the program that reads the screen"; exit 0; }
+          sudo apt-get update -q && sudo apt-get install -yq gcc-multilib
+          gcc -m32 -std=gnu11 -O2 -w -static -o ../target/release/glass_read instrument/screen/glass_read.c -lm
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: smk37-random, path: "target/release/smk37\ntarget/release/glass_read", retention-days: 7}
+  play:
+    needs: tool
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        machine: ${{ fromJSON(github.event_name == 'push' && '[0]' || inputs.machines || '[0, 1, 2, 3]') }}
+    env:
+      RUN: '${{ needs.tool.outputs.firmware }}'
+      MACHINE: '${{ matrix.machine }}'
+      MINUTES: ${{ github.event_name == 'push' && '2' || inputs.minutes || '290' }}
+      SETUPS: ${{ inputs.setups || 'S,K,M,A' }}
+      SECONDS_A_PLAY: ${{ github.event_name == 'push' && '20' || inputs.seconds || '60' }}
+      LIMIT: '${{ inputs.limit }}'
+      INSTEAD: ${{ inputs.prove && 'prove' || '' }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with: {repository: '${{ env.SMK420 }}', sparse-checkout: instrument/cases}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: smk37-random, path: '${{ runner.temp }}/tool'}
+      - run: gh run download "$RUN" --repo "$SMK420" -n firmware -D "$RUNNER_TEMP/firmware"
+      - run: |
+          chmod +x "$RUNNER_TEMP"/tool/*
+          [ -f "$RUNNER_TEMP/tool/glass_read" ] && glass=$RUNNER_TEMP/tool/glass_read
+          package=$(find "$RUNNER_TEMP/firmware" -name package.fwsc | head -n 1)
+          sha256sum "$package" | cut -d' ' -f1
+          set -o pipefail
+          "$RUNNER_TEMP/tool/smk37" "$(dirname "$package")" random $INSTEAD --setup "$SETUPS" --map instrument/cases/map.tsv ${LIMIT:+--limit "$LIMIT"} ${glass:+--glass "$glass"} --seed $((GITHUB_RUN_ID % 1000000 * 100000 + MACHINE * 20000)) --runs 20000 --seconds "$SECONDS_A_PLAY" --minutes "$MINUTES" --out "$RUNNER_TEMP/found" | sed "s#$(dirname "$package")#$RUN#; s#$RUNNER_TEMP/found/##g" | tee "$RUNNER_TEMP/told.txt"
+      - if: always()
+        run: |
+          (echo "firmware run $RUN"; echo '```'; head -c 60000 "$RUNNER_TEMP/told.txt"; echo '```') >> "$GITHUB_STEP_SUMMARY"
+          for one in "$RUNNER_TEMP"/found/*.case; do test -e "$one" && cat "$one" && echo; done || true
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: 'found-${{ matrix.machine }}', path: '${{ runner.temp }}/found', retention-days: 14, if-no-files-found: ignore}

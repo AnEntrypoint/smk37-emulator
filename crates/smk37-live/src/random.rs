@@ -1,16 +1,23 @@
 use crate::builds::Build;
-use crate::keyboard::{Keyboard, Setup};
-use crate::steps::{Player, Step};
-use fm1_soc::smk;
+use crate::glass::Reader;
+use crate::hands::{flat, Gesture, Hands};
+use crate::keyboard::Setup;
+use crate::shrink::shortest;
+use crate::steps::Step;
+use crate::truths::{Plant, Rules, Stage, Told, Wish, CHECKS};
+use crate::written::as_case;
 use serde_json::{json, Value};
-use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-const STARTED_US: u64 = 2_000_000;
-const BRIGHTEST_PAD: u32 = 48;
-const SHORTENINGS: usize = 60;
-const BUTTONS: u64 = smk::NBTN as u64;
+pub const OPTIONS: [&str; 5] = ["--glass", "--setup", "--map", "--minutes", "--steps"];
+const TRIES: usize = 120;
+const LONGEST_FROM_POWER_ON: Duration = Duration::from_secs(60);
+const LONGEST_SHRINKING: Duration = Duration::from_secs(300);
+const FINDS_SHRUNK_A_PLAY: usize = 3;
+const SEEDS_TO_PROVE: u64 = 8;
+const FEW_ENOUGH: usize = 3;
 
 pub struct Chance(u64);
 impl Chance {
@@ -24,125 +31,117 @@ impl Chance {
     }
 }
 
-fn hold_us(c: &mut Chance) -> u64 { match c.below(10) { 0..=6 => 20_000 + c.below(180_000), 7 | 8 => 300_000 + c.below(900_000), _ => 1_500_000 + c.below(3_000_000) } }
+pub struct Order<'a> {
+    pub build: &'a Build, pub setup: Setup, pub ways: Vec<char>, pub map: Option<String>, pub seed: u64, pub runs: u64, pub seconds: u64, pub minutes: Option<u64>,
+    pub players: usize, pub results: &'a Path, pub again: String, pub limit_us: Option<f64>, pub plant: Option<Plant>, pub steps: Option<Vec<Step>>, pub reader: Option<Reader>,
+}
 
-pub fn gestures(seed: u64, seconds: u64) -> Vec<Step> {
-    let mut c = Chance::from(seed);
-    let (mut at, mut steps) = (STARTED_US, vec![]);
-    let end = STARTED_US + seconds * 1_000_000;
-    let mut free = [0u64; smk::NKEY + smk::NBTN + smk::NPAD];
-    let mut put = |at_us: u64, text: String| steps.push(Step { at_us, words: text.split(' ').map(String::from).collect() });
-    while at < end {
-        match c.below(100) {
-            0..=24 => {
-                let key = c.below(smk::NKEY as u64);
-                let until = at + hold_us(&mut c);
-                if free[key as usize] < at { put(at, format!("velocity {}", 3300 + c.below(60_000))); put(at, format!("key {key} 1")); put(until, format!("key {key} 0")); free[key as usize] = until; }
-            }
-            25..=54 => {
-                let button = c.below(BUTTONS);
-                let (until, slot) = (at + hold_us(&mut c), smk::NKEY + button as usize);
-                if free[slot] < at { put(at, format!("button {button} 1")); put(until, format!("button {button} 0")); free[slot] = until; }
-            }
-            55..=79 => {
-                let pad = c.below(smk::NPAD as u64);
-                let (until, slot) = (at + hold_us(&mut c), smk::NKEY + smk::NBTN + pad as usize);
-                if free[slot] < at { put(at, format!("analog {pad} {}", 250 + c.below(770))); put(until, format!("analog {pad} 0")); free[slot] = until; }
-            }
-            80..=91 => { let (knob, way) = (c.below(8), if c.below(2) == 0 { 1 } else { -1 }); for i in 0..1 + c.below(12) { put(at + i * 9_000, format!("knob {knob} {way}")); } }
-            92..=97 => { let (slider, value) = (smk::ANALOG_FADER0 as u64 + c.below(4), c.below(1024)); put(at, format!("analog {slider} {value}")); }
-            _ => { let (wheel, value) = if c.below(2) == 0 { (smk::ANALOG_PITCH, 440 + c.below(200)) } else { (smk::ANALOG_MOD, 440 + c.below(190)) }; put(at, format!("analog {wheel} {value}")); }
-        }
-        at += if c.below(4) == 0 { c.below(3_000) } else { 15_000 + c.below(400_000) };
+impl Order<'_> {
+    fn rules(&self, way: char, plant: Option<Plant>) -> Rules<'_> { Rules { build: self.build, setup: self.setup, way, limit_us: self.limit_us, plant, folder: self.results, reader: self.reader.clone() } }
+}
+
+fn as_steps(rules: &Rules, gestures: &[Gesture]) -> Vec<Step> { flat(gestures).into_iter().map(|s| Step { at_us: s.at_us + rules.starts_us(), words: s.words }).collect() }
+
+fn kept(path: PathBuf, content: String) -> Option<PathBuf> { std::fs::write(&path, content).is_ok().then_some(path) }
+
+fn shrunk(stage: &mut Stage, gestures: &[Gesture], check: &'static str) -> Vec<Gesture> {
+    let (alone, ends) = (Wish::just(check), Instant::now() + if stage.starts_anew() { LONGEST_FROM_POWER_ON } else { LONGEST_SHRINKING });
+    if !stage.play(gestures, alone).has(check) { return gestures.to_vec(); }
+    shortest(gestures.to_vec(), TRIES, |some| Instant::now() < ends && stage.play(some, alone).has(check))
+}
+
+fn find(order: &Order, rules: &Rules, stage: &mut Stage, hands: &Hands, seed: u64, gestures: &[Gesture], told: Told) -> Value {
+    let mut finds = vec![];
+    for (n, wrong) in told.wrong.iter().enumerate() {
+        let least = if n < FINDS_SHRUNK_A_PLAY && order.steps.is_none() { shrunk(stage, gestures, wrong.check) } else { gestures.to_vec() };
+        let why = if order.steps.is_some() || least.len() == gestures.len() { wrong.why.clone() } else { stage.play(&least, Wish::just(wrong.check)).wrong.into_iter().find(|w| w.check == wrong.check).map_or(wrong.why.clone(), |w| w.why) };
+        let name = format!("{}-{seed}-{}", wrong.check, rules.way.to_ascii_lowercase());
+        let steps = kept(order.results.join(format!("random-{name}.steps")), crate::steps::write(&as_steps(rules, &least)));
+        let case = as_case(&format!("found-{name}"), wrong.check, &least, &hands.names(), rules.way).and_then(|text| kept(order.results.join(format!("random-{name}.case")), text));
+        let presses = as_steps(rules, &least).iter().filter(|s| s.words[0] != "velocity").map(|s| format!("{} {}", s.at_us / 1000, s.words.join(" "))).collect::<Vec<_>>();
+        finds.push(json!({"check": wrong.check, "at_us": wrong.at_us, "why": why, "gestures": gestures.len(), "shortest": least.len(), "names": least.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), "presses": presses, "steps": steps, "case": case,
+            "again_short": format!("{} random --setup {} --steps {}", order.again, rules.way, order.results.join(format!("random-{name}.steps")).display())}));
     }
-    steps.sort_by_key(|s| s.at_us);
-    let last = steps.last().map_or(end, |s| s.at_us.max(end)) + 1_000_000;
-    steps.push(Step { at_us: last, words: vec!["end".into()] });
-    steps
+    json!({"seed": seed, "setup": rules.way.to_string(), "right": told.wrong.is_empty(), "gestures": gestures.len(), "counts": told.counts, "found": finds, "again": format!("{} random --setup {} --seed {seed} --seconds {}", order.again, rules.way, order.seconds)})
 }
-
-fn trouble(build: &Build, setup: Setup, steps: &[Step], folder: &Path) -> Option<String> {
-    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
-        let mut k = Keyboard::on(&build.package, None, setup)?;
-        let mut player = Player::into(folder);
-        k.run_until(STARTED_US)?;
-        let missed = k.starved();
-        for step in steps {
-            k.run_until(step.at_us)?;
-            player.step(&mut k, step)?;
-            k.take_sound();
-            if k.starved() > missed { return Err(format!("the sound stopped for {} blocks before {} us", k.starved() - missed, k.microseconds())); }
-            if let Some(pad) = k.pads().iter().position(|c| [16, 8, 0].iter().any(|s| c >> s & 255 > BRIGHTEST_PAD)) { return Err(format!("pad {} is brighter than {BRIGHTEST_PAD} at {} us", pad + 1, k.microseconds())); }
-        }
-        Ok(())
-    }));
-    match run { Ok(Ok(())) => None, Ok(Err(why)) => Some(why), Err(why) => Some(crate::reason(why)) }
-}
-
-fn shortened(build: &Build, setup: Setup, steps: Vec<Step>, folder: &Path) -> Vec<Step> {
-    let (mut kept, mut part, mut tries) = (steps, 2, 0);
-    while kept.len() > 1 && tries < SHORTENINGS {
-        let size = kept.len().div_ceil(part);
-        let found = (0..kept.len()).step_by(size).find_map(|from| {
-            tries += 1;
-            if tries > SHORTENINGS { return None; }
-            let fewer: Vec<Step> = kept[..from].iter().chain(&kept[(from + size).min(kept.len())..]).cloned().collect();
-            trouble(build, setup, &fewer, folder).map(|_| fewer)
-        });
-        match found {
-            Some(fewer) => { kept = fewer; part = part.saturating_sub(1).max(2); }
-            None if size == 1 => break,
-            None => part = (part * 2).min(kept.len()),
-        }
-    }
-    kept
-}
-
-pub struct Order<'a> { pub build: &'a Build, pub setup: Setup, pub seed: u64, pub runs: u64, pub seconds: u64, pub players: usize, pub results: &'a Path, pub again: String }
 
 pub fn run(order: &Order) -> Result<Vec<Value>, String> {
     std::fs::create_dir_all(order.results).map_err(|e| format!("{}: {e}", order.results.display()))?;
-    let (next, found) = (AtomicUsize::new(0), Mutex::new(vec![]));
-    std::thread::scope(|scope| for _ in 0..order.players.min(order.runs as usize) {
-        scope.spawn(|| loop {
-            let n = next.fetch_add(1, Ordering::Relaxed) as u64;
-            if n >= order.runs { return; }
-            let seed = order.seed + n;
-            let steps = gestures(seed, order.seconds);
-            let count = steps.len();
-            let Some(why) = trouble(order.build, order.setup, &steps, order.results) else { found.lock().unwrap().push(json!({"seed": seed, "right": true, "steps": count})); continue };
-            let least = shortened(order.build, order.setup, steps, order.results);
-            let path = order.results.join(format!("random-{seed}.steps"));
-            let kept = std::fs::write(&path, crate::steps::write(&least)).is_ok();
-            found.lock().unwrap().push(json!({"seed": seed, "right": false, "why": why, "steps": count, "shortest": least.len(), "file": kept.then_some(path.clone()),
-                "again": format!("{} random --seed {seed} --seconds {}", order.again, order.seconds), "again_short": format!("{} listen {}", order.again, path.display())}));
-        });
+    let ends = order.minutes.map(|m| Instant::now() + Duration::from_secs(60 * m));
+    let ways: Vec<Rules> = order.ways.iter().map(|way| order.rules(*way, order.plant.clone())).collect();
+    let players: Vec<u64> = (0..order.players.min(order.runs as usize).max(1) as u64).collect();
+    let next = std::sync::atomic::AtomicU64::new(0);
+    let all = crate::crew::each(players.len(), &players, |_| -> Result<Vec<Value>, String> {
+        let (mut stages, mut out) = (BTreeMap::<usize, Stage>::new(), vec![]);
+        loop {
+            let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n >= order.runs || ends.is_some_and(|end| Instant::now() >= end) { return Ok(out); }
+            let (seed, which) = (order.seed + n, ((order.seed + n) % ways.len() as u64) as usize);
+            let rules = &ways[which];
+            let hands = Hands::new(order.map.as_deref(), rules.linked())?;
+            let gestures = match &order.steps {
+                Some(steps) => vec![Gesture { at_us: 0, name: "given".into(), steps: steps.iter().map(|s| Step { at_us: s.at_us.saturating_sub(rules.starts_us()), words: s.words.clone() }).collect() }],
+                None => hands.play(seed, order.seconds),
+            };
+            let stage = match stages.entry(which) { std::collections::btree_map::Entry::Occupied(kept) => kept.into_mut(), std::collections::btree_map::Entry::Vacant(empty) => empty.insert(Stage::begin(rules)?) };
+            let wish = if order.steps.is_some() { Wish { every_press: true, ..Wish::EVERYTHING } } else { Wish::EVERYTHING };
+            let told = stage.play(&gestures, wish);
+            let one = find(order, rules, stage, &hands, seed, &gestures, told);
+            eprintln!("{}", line_of(&one));
+            out.push(one);
+        }
     });
-    let mut found = found.into_inner().unwrap();
+    let mut found = vec![];
+    for some in all { found.extend(some??); }
     found.sort_by_key(|f| f["seed"].as_u64());
     Ok(found)
 }
 
+fn line_of(one: &Value) -> String {
+    let found: Vec<&str> = one["found"].as_array().into_iter().flatten().filter_map(|f| f["check"].as_str()).collect();
+    format!("seed {} in {}: {}", one["seed"], one["setup"].as_str().unwrap_or(""), if found.is_empty() { "right".into() } else { found.join(" ") })
+}
+
 pub fn as_text(found: &[Value]) -> String {
-    let mut out = String::new();
-    for f in found.iter().filter(|f| f["right"] != true) {
-        out += &format!("FAIL seed {}: {}\n     {} of {} steps are enough\n     again: {}\n     short: {}\n", f["seed"], f["why"].as_str().unwrap_or(""), f["shortest"], f["steps"], f["again"].as_str().unwrap_or(""), f["again_short"].as_str().unwrap_or(""));
+    let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let (mut out, mut counts) = (String::new(), BTreeMap::<String, u64>::new());
+    for play in found {
+        for (name, n) in play["counts"].as_object().into_iter().flatten() { *counts.entry(name.clone()).or_default() += n.as_u64().unwrap_or(0); }
+        for f in play["found"].as_array().into_iter().flatten() {
+            out += &format!("FAIL {} seed {} in {}: {}\n     {} of {} gestures are enough: {}\n     again: {}\n     short: {}\n", text(&f["check"]), play["seed"], text(&play["setup"]), text(&f["why"]), f["shortest"], f["gestures"], f["names"].as_array().into_iter().flatten().take(12).map(text).collect::<Vec<_>>().join(", "), text(&play["again"]), text(&f["again_short"]));
+            for press in f["presses"].as_array().into_iter().flatten().take(24) { out += &format!("       {}\n", text(press)); }
+        }
     }
+    for (name, n) in counts { out += &format!("{n:6} {name}\n"); }
     out + &format!("{} of {} random plays were right\n", found.iter().filter(|f| f["right"] == true).count(), found.len())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub fn plants(limited: bool, reads_the_glass: bool) -> Vec<Plant> {
+    CHECKS.iter().filter(|c| (limited || **c != "longest") && (reads_the_glass || **c != "glass")).map(|check| Plant::Told(check, if matches!(*check, "hangs" | "key") { "U5" } else { "PAD3" }.into())).collect()
+}
 
-    #[test]
-    fn a_seed_always_gives_the_same_gestures_in_order_and_lets_everything_go() {
-        let steps = gestures(7, 60);
-        assert_eq!(steps, gestures(7, 60));
-        assert_ne!(steps, gestures(8, 60));
-        assert!(steps.windows(2).all(|w| w[0].at_us <= w[1].at_us));
-        let count = |end: &str| steps.iter().filter(|s| matches!(s.words[0].as_str(), "key" | "button") && s.words[2] == end).count();
-        assert_eq!(count("1"), count("0"));
-        assert!(count("1") > 50);
-    }
+pub fn prove(order: &Order) -> Result<Vec<Value>, String> {
+    std::fs::create_dir_all(order.results).map_err(|e| format!("{}: {e}", order.results.display()))?;
+    let plants = plants(order.limit_us.is_some(), order.reader.is_some());
+    let all = crate::crew::each(order.players, &plants, |plant| -> Result<Value, String> {
+        let Plant::Told(check, control) = plant else { return Err("only planted answers are proved here".into()) };
+        let way = if *check == "clock" { 'K' } else { order.ways[0] };
+        let (sound, broken) = (order.rules(way, None), order.rules(way, Some(plant.clone())));
+        let (mut right, mut stage) = (Stage::begin(&sound)?, Stage::begin(&broken)?);
+        let hands = Hands::new(order.map.as_deref(), sound.linked())?;
+        for seed in order.seed..order.seed + SEEDS_TO_PROVE {
+            let gestures = hands.play(seed, order.seconds);
+            let alone = Wish::just(check);
+            if right.play(&gestures, alone).has(check) || !stage.play(&gestures, alone).has(check) { continue; }
+            let least = shrunk(&mut stage, &gestures, check);
+            let guilty = flat(&least).iter().filter_map(crate::hands::touched).any(|t| t.0 == *control);
+            return Ok(json!({"check": check, "right": guilty && least.len() <= FEW_ENOUGH, "seed": seed, "gestures": gestures.len(), "shortest": least.len(), "names": least.iter().map(|g| g.name.as_str()).collect::<Vec<_>>()}));
+        }
+        Ok(json!({"check": check, "right": false, "why": format!("not found in {SEEDS_TO_PROVE} plays")}))
+    });
+    all.into_iter().map(|one| one?).collect()
+}
+
+pub fn proof_as_text(all: &[Value]) -> String {
+    all.iter().map(|p| if p["shortest"].is_null() { format!("FAIL {}: {}\n", p["check"].as_str().unwrap_or(""), p["why"].as_str().unwrap_or("")) } else { format!("{} {}: found with seed {}, {} of {} gestures are enough\n", if p["right"] == true { "ok  " } else { "FAIL" }, p["check"].as_str().unwrap_or(""), p["seed"], p["shortest"], p["gestures"]) }).collect()
 }

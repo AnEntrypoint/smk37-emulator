@@ -5,10 +5,12 @@ use smk37_live::builds::{self, Build};
 use smk37_live::examine::{Examination, Wishes};
 use smk37_live::keyboard::{flash_with_modules, Keyboard, Setup};
 use smk37_live::partner::{Partner, StandIn};
+use smk37_live::glass::Reader;
 use smk37_live::real_partner::{Poor, RealPartner};
 use smk37_live::agreement::Told;
 use smk37_live::right_of_way::Playing;
 use smk37_live::session::Session;
+use smk37_live::truths::Plant;
 use smk37_live::faults::Fault;
 use smk37_live::{cases, chip, compare, delay, flash, load, meet, play, random, right_of_way, steps, time};
 use std::path::PathBuf;
@@ -32,7 +34,13 @@ firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; with
                            its neighbour, and its release swallowed; says by what the fault was caught, or missed
       --fault \"still K4\"   play with this one fault: still, exchange K4 K5, swallow L1
       --keep-prints file   the measures of every recording; --given-prints file tells what sounds otherwise than there
-  random               play at random and find what breaks it, --seed n --runs n --seconds n
+  random               play it like a musician and find what breaks it, --seed n --runs n --seconds n --minutes n
+      --setup S,K,M,A      alone, with the KO's clock, linked to the stand-in for the MC-420, both; one after another
+      --map file           the instrument's map.tsv, so that every row of it is played; found by itself beside the cases
+      --steps file         play these steps once more and judge them the same way    --limit us   no block longer
+      --glass program      this program of the instrument reads every picture and says what contradicts it
+      --plant 'writes PAD3'  plant a fault: a check and the control that starts it, or still K4, exchange K4 K5, swallow U1
+  random prove         plant one fault for every check and see that each is found and made short
   cases                list them
   shot [steps]         a picture of screen and pads after the steps, or --at ms
   listen <steps>       play steps and record; again what play recorded
@@ -46,7 +54,8 @@ firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; with
   flash                every write to the flash in an ordinary session, and that the guarded sectors stay
       --against folder     install from and to V016, SMK-dee and Melodee (stock-016.fwsc, smk-dee.fwsc, melodee.fwsc there,
                            fetched if missing; the word shelf takes the tool's own copies), power cuts on the way
-      --cuts n             places to cut the power in every installation, 7, or all for every state of the flash
+      --cuts n             places to cut the power in every installation, 7, or all for every state of the flash,
+                           or ours:0/4 for the first of four shares of every state on the way from V016 to ours
   delay                from a key's second contact to sound at the output, --limit ms, 6
   time <image> <symbols> [function arguments...]    a flat image's functions on the cost model
       --script file        jobs of calls instead of one function, see docs/TIME.md    --times n
@@ -85,7 +94,7 @@ impl Asked {
     fn read(arguments: Vec<String>) -> Result<Asked, String> {
         let (mut plain, mut options, mut all) = (vec![], vec![], arguments.into_iter());
         while let Some(a) = all.next() {
-            if TAKES_A_VALUE.contains(&a.as_str()) { let value = all.next().ok_or_else(|| format!("{a} needs a value"))?; options.push((a, value)); }
+            if TAKES_A_VALUE.contains(&a.as_str()) || random::OPTIONS.contains(&a.as_str()) { let value = all.next().ok_or_else(|| format!("{a} needs a value"))?; options.push((a, value)); }
             else if SWITCHES.contains(&a.as_str()) { options.push((a, String::new())); }
             else if a == "--help" || a == "-h" { plain.insert(0, "help".into()); }
             else if a.starts_with("--") { return Err(format!("{a} is not known\n\n{HELP}")); }
@@ -300,8 +309,16 @@ fn answer(asked: &Asked) -> Result<Answer, String> {
         }
         "random" => {
             let build = asked.build()?;
-            let found = random::run(&random::Order { again: asked.again(&build), build: &build, setup: asked.setup(false)?, seed: asked.number("--seed")?.unwrap_or(1), runs: asked.number("--runs")?.unwrap_or(1), seconds: asked.number("--seconds")?.unwrap_or(60), players: asked.players()?, results: &asked.results() })?;
-            Ok(Answer { right: found.iter().all(|f| f["right"] == true), text: random::as_text(&found), json: json!(found) })
+            let ways: Vec<char> = asked.value("--setup").unwrap_or("S").chars().filter(|c| *c != ',').collect();
+            if ways.is_empty() || ways.iter().any(|w| !"SKMA".contains(*w)) { return Err("--setup takes S, K, M and A".into()); }
+            let map = asked.value("--map").map(PathBuf::from).or_else(|| PLACES_OF_THE_CASES.iter().map(|p| PathBuf::from(p).join("map.tsv")).find(|p| p.is_file())).filter(|_| build.symbol("smk_sound").is_some());
+            let map = map.map(|path| std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))).transpose()?;
+            let steps = asked.value("--steps").map(|path| std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}")).and_then(|text| steps::read(&text))).transpose()?;
+            let results = asked.results();
+            let order = random::Order { again: asked.again(&build), build: &build, setup: asked.setup(false)?, ways, map, seed: asked.number("--seed")?.unwrap_or(1), runs: asked.number("--runs")?.unwrap_or(1), seconds: asked.number("--seconds")?.unwrap_or(60), minutes: asked.number("--minutes")?, players: asked.players()?, results: &results, limit_us: asked.number("--limit")?, plant: asked.value("--plant").map(Plant::read).transpose()?, steps, reader: asked.value("--glass").map(|program| Reader::of(program, &build)).transpose()? };
+            let proves = asked.rest.iter().any(|r| r == "prove");
+            let found = if proves { random::prove(&order)? } else { random::run(&order)? };
+            Ok(Answer { right: found.iter().all(|f| f["right"] == true), text: if proves { random::proof_as_text(&found) } else { random::as_text(&found) }, json: json!(found) })
         }
         "link" => {
             let build = asked.build()?;
