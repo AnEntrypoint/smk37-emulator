@@ -37,6 +37,7 @@ const KEY_ANSWERS_US: f64 = 6000.0;
 const KEY_WATCHED_MS: u64 = 60;
 const PAD_ANSWERS_MS: u64 = 50;
 const PAD_WATCHED_MS: u64 = 300;
+const NEXT_FREE_HINT: u32 = 0x0A0000;
 const ONE_PRESS_IN: u64 = 6;
 const PAGE_OPENS_AFTER_MS: u64 = 900;
 const PAGE_STAYS_MS: u64 = 10_000;
@@ -331,7 +332,7 @@ impl<'a> Stage<'a> {
             for ms in 0..PAD_WATCHED_MS {
                 if let Some(step) = step.filter(|_| late && ms == PLANTED_DELAY_MS) { s.player.step(&mut s.k, step)?; }
                 s.pass(1)?;
-                seen.push(s.k.pads()[pad].to_string());
+                seen.push((if s.k.pads()[pad] == NEXT_FREE_HINT { 0 } else { s.k.pads()[pad] }).to_string());
             }
             Ok(seen.join(" "))
         })?;
