@@ -1,5 +1,5 @@
 use crate::examine::Examination;
-use crate::faults::Fault;
+use crate::faults::{self, Fault};
 use crate::flaws;
 use crate::hear::{every, Around, Drum, Reach, Sound, KEPT_AROUND_MS, RATE};
 use crate::judge::{asks_for_strikes, reach_in_words, Ears, Judge, Verdict};
@@ -785,6 +785,29 @@ fn turn_shape(w: &[String]) -> (i32, u64) {
 
 pub struct Shelf { cases: Vec<Case>, must: Vec<String> }
 
+const VERBS: [&str; 33] = [
+    "preset", "wait", "beats", "tap", "at", "down", "up", "during", "pedal", "wheel", "turn", "dial", "fader", "fill", "listen", "clear", "count", "presses", "power", "watch", "light", "screen", "knob", "knobs", "writes", "audio", "jack", "usb",
+    "radio", "mc", "repeat", "each", "end",
+];
+
+fn misread(w: &[String]) -> Option<String> {
+    let (verb, control) = match w[0].as_str() {
+        "at" => ("tap", w.get(3)),
+        "during" => ("tap", w.get(if w.get(2).is_some_and(|x| x == "at") { 5 } else { 3 })),
+        "listen" => return w.get(1).filter(|name| VERBS.contains(&name.as_str())).map(|name| format!("a recording can't be named {name}, which is a verb: what is asked of it would be done instead of judged")),
+        verb => (verb, w.get(1)),
+    };
+    let there: fn(&str) -> bool = match verb {
+        "tap" | "down" | "up" => faults::lets_go,
+        "turn" | "dial" => |c| faults::is_one_of(c, &["K", "F"]),
+        "fader" => |c| faults::is_one_of(c, &["F"]),
+        "wheel" => faults::is_a_wheel,
+        _ => return None,
+    };
+    let control = control.map_or("", String::as_str);
+    (!there(control)).then(|| format!("{verb} can't work \"{control}\""))
+}
+
 fn case_of(b: &[String], given: &HashMap<String, Vec<String>>) -> Result<Case, String> {
     let line = |i: usize| b.get(i).map_or("", String::as_str);
     let refused = |why: String| Err(format!("{}: {why}", line(0)));
@@ -796,7 +819,9 @@ fn case_of(b: &[String], given: &HashMap<String, Vec<String>>) -> Result<Case, S
     let own: Vec<String> = b.iter().skip(3).filter(|l| !l.starts_with("given ")).cloned().collect();
     let wants = |l: &&String| l.strip_prefix("given ").is_some_and(|name| !given.contains_key(name));
     if let Some(nothing) = b.iter().chain(given.values().flatten()).find(wants) { return refused(format!("\"{nothing}\" is written nowhere")); }
-    Ok(Case { name: line(0)[5..].into(), setups: setups.into_iter().map(String::from).collect(), cold: ways.contains(&"cold"), strict: ways.contains(&"strict"), lines: spread(&b[3..], given), uses: spread(&own, given).iter().flat_map(|l| controls_of(&words(l))).collect() })
+    let lines = spread(&b[3..], given);
+    if let Some(why) = lines.iter().find_map(|l| misread(&words(l)).map(|why| format!("\"{l}\": {why}"))) { return refused(why); }
+    Ok(Case { name: line(0)[5..].into(), setups: setups.into_iter().map(String::from).collect(), cold: ways.contains(&"cold"), strict: ways.contains(&"strict"), lines, uses: spread(&own, given).iter().flat_map(|l| controls_of(&words(l))).collect() })
 }
 
 #[cfg(test)]
@@ -812,6 +837,12 @@ mod tests {
     fn a_case_as_written_is_read() {
         let case = read("case one\ncovers x\nin S K S>M strict\ngiven beat\nwait 5").unwrap();
         assert_eq!((case.setups.join(" "), case.strict, case.cold, case.lines.join(",")), ("S K S>M".into(), true, false, "tap L1,wait 5".into()));
+    }
+
+    #[test]
+    fn every_control_can_be_worked_the_way_it_works() {
+        let text = "case one\ncovers x\nin S\nwheel MOD top\nwheel PITCH middle\nturn K8 1\nturn F4 1\ndial K1 3\nfader F1 3\ntap PAD16\ndown OCT+\nup OCT+\ntap L12\ntap U25\nat next tap REC\nlisten upward 5\nduring upward tap U1 9\nduring upward at 3 tap L1";
+        assert_eq!(read(text).err(), None);
     }
 
     #[test]
@@ -865,6 +896,15 @@ mod tests {
             ("case one\ncovers x\nin S beat\nwait 5", "named beat"),
             ("case one\ncovers x\nin strict\nwait 5", "no set-up"),
             ("case one\ncovers x\nin S\ngiven nothing", "nowhere"),
+            ("case one\ncovers x\nin S\nlisten down 300", "named down"),
+            ("case one\ncovers x\nin S\nlisten a 300\nup has key U13", "up can't work \"has\""),
+            ("case one\ncovers x\nin S\nwheel pitch top", "wheel can't work"),
+            ("case one\ncovers x\nin S\ntap K1", "tap can't work"),
+            ("case one\ncovers x\nin S\ntap U26", "tap can't work"),
+            ("case one\ncovers x\nin S\nfader K1 5", "fader can't work"),
+            ("case one\ncovers x\nin S\nturn PAD1 5", "turn can't work"),
+            ("case one\ncovers x\nin S\nat next tap MOD", "tap can't work"),
+            ("case one\ncovers x\nin S\nduring a at 300 tap F1", "tap can't work"),
         ] {
             let why = read(text).err().unwrap_or_default();
             assert!(why.contains(told), "{text}: {why}");

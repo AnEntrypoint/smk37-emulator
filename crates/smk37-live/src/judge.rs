@@ -129,8 +129,9 @@ impl Ears<'_> {
     fn compared(&self, w: &[String], from: f32) -> (bool, String) {
         let unit = MEASURES.iter().find(|m| m.0 == w[1]).map_or("", |m| m.1);
         let cut = |s: &Sound| if from > 0.0 { s.part(from, 1e9) } else { s.clone() };
-        let silence_counts = w[1] == "level" && w[2] != "like" && !w.iter().any(|x| x == "to");
-        let of = |name: &String| self.recordings.get(name).and_then(|r| r.last()).map(cut).and_then(|s| if silence_counts && !s.0.is_empty() && s.silent() { Some(SILENT_BELOW_DB) } else { s.measure(&w[1], &self.sides.get(name).map(cut).unwrap_or_default()) });
+        let silence_meant = w[1] == "level" && w.ends_with(&["or".into(), "silent".into()]);
+        let quiet = if w[2] == "under" { &w[0] } else { &w[3] };
+        let of = |name: &String| self.recordings.get(name).and_then(|r| r.last()).map(cut).and_then(|s| if silence_meant && w[2] != "like" && std::ptr::eq(name, quiet) && !s.0.is_empty() && s.silent() { Some(SILENT_BELOW_DB) } else { s.measure(&w[1], &self.sides.get(name).map(cut).unwrap_or_default()) });
         let (Some(now), Some(then)) = (of(&w[0]), of(&w[3])) else { let told = |of: Option<f32>| of.map_or("silent or without a clear value".into(), |v| format!("{v:.2} {unit}")); return (false, format!("{} against {}", told(of(&w[0])), told(of(&w[3])))) };
         let bound = |word: &str| w.iter().position(|x| x == word).and_then(|i| w.get(i + 1)).map(|x| number(x));
         let by = if w[2] == "under" { then - now } else { now - then };
@@ -420,11 +421,13 @@ mod tests {
     fn silence_is_as_loud_as_silence_may_be() {
         let at = |db: f32| drawn(500.0, move |t| 10f32.powf(db / 20.0) * 2f32.sqrt() * (TAU * 261.63 * t).sin());
         let silence = drawn(500.0, |_| 0.0);
-        assert!(heard(&[&at(-50.0)], &silence, "x level over a by 15").0);
-        assert!(!heard(&[&at(-50.0)], &silence, "x level over a by 17").0);
-        assert!(heard(&[&silence], &at(-50.0), "x level under a by 15").0);
-        assert!(!heard(&[&silence], &silence, "x level over a by 1").0);
-        assert!(!heard(&[&silence], &at(-60.0), "x level like a within 20").0);
+        let (tone, faint) = (at(-50.0), at(-60.0));
+        for (x, a, line, right) in [
+            (&tone, &silence, "over a by 15 or silent", true), (&tone, &silence, "over a by 15", false), (&tone, &silence, "over a by 17 or silent", false),
+            (&silence, &tone, "under a by 15 or silent", true), (&silence, &tone, "under a by 15", false), (&silence, &tone, "under a by 17 or silent", false),
+            (&faint, &tone, "under a by 6 or silent", true), (&silence, &tone, "over a by -99 or silent", false), (&tone, &silence, "under a by -99 or silent", false),
+            (&silence, &silence, "over a by 0 or silent", false), (&silence, &faint, "like a within 20 or silent", false),
+        ] { assert_eq!(heard(&[x], a, &format!("x level {line}")).0, right, "{line}"); }
     }
 
     #[test]
@@ -455,7 +458,7 @@ mod tests {
                 assert_eq!(is, right, "{what} {rest}: {why}");
             }
             assert!(!said(more, &drawn(2000.0, |_| 0.0), &format!("over a {within}")).0, "{what} against silence");
-            assert_eq!(said(more, &drawn(2000.0, |_| 0.0), "over a by 0").0, *what == "level", "{what} against silence");
+            assert_eq!(said(more, &drawn(2000.0, |_| 0.0), "over a by 0").0, false, "{what} against silence");
         }
     }
 }

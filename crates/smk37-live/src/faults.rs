@@ -16,7 +16,9 @@ pub fn neighbour(control: &str) -> Option<String> {
     beside(&WHEELS).or_else(|| beside(&BUTTONS.map(|b| b.0)))
 }
 
-fn lets_go(control: &str) -> bool { numbered(control).is_some_and(|(row, ..)| matches!(row, "PAD" | "L" | "U")) || BUTTONS.iter().any(|b| b.0 == control) }
+pub fn is_one_of(control: &str, rows: &[&str]) -> bool { numbered(control).is_some_and(|(row, ..)| rows.contains(&row)) }
+pub fn is_a_wheel(control: &str) -> bool { WHEELS.contains(&control) }
+pub fn lets_go(control: &str) -> bool { numbered(control).is_some_and(|(row, ..)| matches!(row, "PAD" | "L" | "U")) || BUTTONS.iter().any(|b| b.0 == control) }
 
 impl Fault {
     pub fn all_of(control: &str) -> Vec<Fault> {

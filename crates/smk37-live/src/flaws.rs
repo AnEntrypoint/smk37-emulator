@@ -15,6 +15,7 @@ const AROUND_A_GAP: usize = 441;
 const DEEP_HZ: f32 = 90.0;
 const A_CREST_STEPS: i32 = 3;
 const SLOPE_OVER: usize = 16;
+const BESIDE_A_BLOCK: usize = 8;
 const DEEP_SECTIONS: usize = 6;
 const DEEP_COUNTS_DB: f32 = -25.0;
 const SIDE_AT_MOST_DB: f32 = -20.0;
@@ -80,7 +81,9 @@ fn gaps(stereo: &[i16]) -> (Vec<usize>, Vec<usize>) {
         let goes_on = change(first - SLOPE_OVER, first).into_iter().zip(change(last, last + SLOPE_OVER)).any(|(into, out)| into.signum() == out.signum() && into.abs().min(out.abs()) > A_CREST_STEPS);
         jumps || goes_on
     };
-    let again = long(&|i| frame(i) == frame(i - 2 * BLOCK), 2 * BLOCK).into_iter().filter(|&(from, run)| run < 4 * BLOCK && loud(from, from + run));
+    let unlike = |i: usize| change(i - 2 * BLOCK, i).into_iter().any(|d| d.abs() > A_CREST_STEPS);
+    let put_in = |from: usize, run: usize| (from.saturating_sub(BESIDE_A_BLOCK).max(2 * BLOCK)..from).any(unlike) && (from + run..from + run + BESIDE_A_BLOCK).any(unlike);
+    let again = long(&|i| frame(i) == frame(i - 2 * BLOCK), 2 * BLOCK).into_iter().filter(|&(from, run)| run < 4 * BLOCK && loud(from, from + run) && put_in(from, run));
     (still.iter().filter(broken).map(|g| g.0).collect(), again.map(|g| g.0).collect())
 }
 
@@ -161,6 +164,8 @@ mod tests {
         again[2 * 20000..2 * 20032].copy_from_slice(&old);
         assert!(kinds(&again).contains(&"block again"), "{:?}", kinds(&again));
         assert!(!kinds(&silent).contains(&"block again"));
+        let round = |t: f32| 0.02 * (TAU * RATE / 64.0 * t).sin() + 0.0001 * (TAU * 3.0 * t).sin();
+        assert!(!kinds(&drawn(round, round)).contains(&"block again"));
         for hz in [30.0, 49.0, 70.0] {
             let slow = |t: f32| 0.008 * (TAU * hz * t).sin();
             assert_eq!(kinds(&drawn(slow, slow)), Vec::<&str>::new(), "{hz}");
