@@ -5,6 +5,7 @@ on:
       cuts: {default: '7'}
       only_ours: {type: boolean, default: false, description: 'only the two jobs with our own firmware'}
       firmware: {default: '', description: 'run of SMK-420 with the build to take; empty takes the newest'}
+      sum: {default: '', description: 'SHA-256 that the package of that run must have'}
       ways: {default: '["", "--erase-ms 300"]'}
   push:
     branches: [main]
@@ -94,13 +95,23 @@ jobs:
       max-parallel: 1
       matrix:
         way: ${{ fromJSON(inputs.ways || '["", "--erase-ms 300"]') }}
-    env: {GH_TOKEN: '${{ github.token }}', FIRMWARE: '${{ inputs.firmware }}'}
+    env: {GH_TOKEN: '${{ github.token }}', FIRMWARE: '${{ inputs.firmware }}', SUM: '${{ inputs.sum }}'}
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with: {name: tool, path: '${{ runner.temp }}'}
       - run: |
           chmod +x "$RUNNER_TEMP/smk37"
-          [ -n "$FIRMWARE" ] || FIRMWARE=$("$RUNNER_TEMP/smk37" fetch --json | tee /dev/stderr | jq -r .folder)
+          if [ -n "$FIRMWARE" ]; then
+            gh run view "$FIRMWARE" -R AnEntrypoint/SMK-420 --json headSha,conclusion
+            red=$(gh run view "$FIRMWARE" -R AnEntrypoint/SMK-420 --log-failed | grep -oE '== [a-z_-]+: exit [1-9][0-9]*' | sort -u | tr '\n' ' ' || true)
+            echo "red in: ${red:-nothing that its log names}"
+            gh run download "$FIRMWARE" -R AnEntrypoint/SMK-420 -n firmware -D ours
+            FIRMWARE=ours
+          else
+            FIRMWARE=$("$RUNNER_TEMP/smk37" fetch --json | tee /dev/stderr | jq -r .folder)
+          fi
+          sha256sum "$FIRMWARE/package.fwsc"
+          [ -z "$SUM" ] || echo "$SUM  $FIRMWARE/package.fwsc" | sha256sum -c
           "$RUNNER_TEMP/smk37" "$FIRMWARE" flash --against shelf --cuts 3 ${{ matrix.way }}
   delay:
     needs: [build, time]
