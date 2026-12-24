@@ -239,6 +239,12 @@ const LOOKED_AROUND_MS: f32 = 100.0;
 const OFF_THE_GRID_MS: f32 = 10.0;
 const ROUND_IS_WHOLE_MS: f32 = 12.0;
 
+const LEVEL_OVER_MS: f32 = 40.0;
+const A_STRIKE_ADDS_DB: f32 = 2.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reach { BothEnds, EndOnly, RecordingAlone }
+
 pub struct Around { whole: Sound, lead_ms: f32, length_ms: f32, running: bool, from_ms: f32, to_ms: f32 }
 
 impl Around {
@@ -269,11 +275,11 @@ impl Around {
 
     pub fn steady(&self, strikes: &[f32], count: usize, gap: f32) -> Result<(), String> {
         let inside = self.inside(strikes);
-        if !self.running || (count as f32 * gap - self.length_ms).abs() > ROUND_IS_WHOLE_MS {
+        if !self.is_rounds_of(count, gap) {
             return if every(&inside, count, gap) { Ok(()) } else { Err(String::new()) };
         }
         let Some(&first) = inside.first() else { return Err("no strike".into()) };
-        let extra: Vec<f32> = strikes.iter().cloned().filter(|at| (self.from_ms..self.to_ms).contains(at)).filter(|at| {
+        let extra: Vec<f32> = self.sure(strikes).into_iter().filter(|at| {
             let off = (at - first).rem_euclid(gap);
             off.min(gap - off) > OFF_THE_GRID_MS
         }).collect();
@@ -287,12 +293,30 @@ impl Around {
         if least.is_empty() { Ok(()) } else { Err(format!("missing at {least:.0?}")) }
     }
     pub fn comes_again(&self, strikes: &[f32], gap: f32) -> Result<(), String> {
-        let sure: Vec<f32> = strikes.iter().cloned().filter(|at| (self.from_ms..self.to_ms).contains(at)).collect();
+        let sure = self.sure(strikes);
         if sure.is_empty() || self.length_ms < 2.0 * gap - ROUND_IS_WHOLE_MS { return Err("less than two rounds heard".into()); }
         let there = |at: f32| strikes.iter().any(|s| (s - at).abs() <= ROUND_IS_WHOLE_MS);
         let alone: Vec<f32> = sure.into_iter().filter(|at| [at - gap, at + gap].into_iter().any(|other| (self.from_ms..self.to_ms).contains(&other) && !there(other))).collect();
         if alone.is_empty() { Ok(()) } else { Err(format!("not in every round: {alone:.0?}")) }
     }
+    pub fn out_of_place(&self, strikes: &[f32], zeros: &[f32], places: &[f32], round: f32, off: f32) -> Vec<f32> {
+        let strays = |zero: f32| self.sure(strikes).into_iter().filter(|at| places.iter().all(|p| { let away = (at - zero - p).rem_euclid(round); away.min(round - away) > off })).collect::<Vec<f32>>();
+        let missed = |zero: f32| places.iter().map(|p| self.missing(strikes, zero + p, round, off).len()).sum::<usize>();
+        zeros.iter().map(|z| (missed(*z), strays(*z))).min_by_key(|(missed, strays)| (*missed, strays.len())).map(|(_, strays)| strays).unwrap_or_default()
+    }
+    pub fn grows_louder_at(&self, at: f32) -> bool {
+        let middle = at + self.lead_ms;
+        self.whole.part(middle, middle + LEVEL_OVER_MS).loudness() - self.whole.part(middle - LEVEL_OVER_MS, middle).loudness() > A_STRIKE_ADDS_DB
+    }
+    pub fn is_rounds_of(&self, count: usize, gap: f32) -> bool { self.running && (count as f32 * gap - self.length_ms).abs() <= ROUND_IS_WHOLE_MS }
+    pub fn reach(&self, by_rounds: bool) -> Reach {
+        match (by_rounds, self.from_ms < 0.0, self.to_ms > self.length_ms) {
+            (true, true, true) => Reach::BothEnds,
+            (true, false, true) => Reach::EndOnly,
+            _ => Reach::RecordingAlone,
+        }
+    }
+    fn sure(&self, strikes: &[f32]) -> Vec<f32> { strikes.iter().cloned().filter(|at| (self.from_ms..self.to_ms).contains(at)).collect() }
     pub fn length(&self) -> f32 { self.length_ms }
     pub fn goes_round(&self, round: f32) -> bool { self.running && self.length_ms >= round - ROUND_IS_WHOLE_MS }
 }
@@ -534,7 +558,46 @@ mod tests {
     #[test]
     fn a_doubled_kick_at_the_edge_stays_two() {
         let whole = kicks_at((0..12).flat_map(|i| [500.0 * i as f32, 500.0 * i as f32 + 60.0]).filter(|at| at % 2000.0 < 100.0 || at % 500.0 == 0.0));
-        for (ms, a) in over_the_edge(&whole) { assert!(four(&a).is_err(), "{ms} {:?}", a.strikes()); }
+        for (ms, a) in over_the_edge(&whole) {
+            assert!(four(&a).is_err(), "{ms} {:?}", a.strikes());
+            let found = a.strikes();
+            let strays = a.out_of_place(&found, &a.inside(&found), &[0.0, 500.0, 1000.0, 1500.0], 2000.0, 12.0);
+            assert!(strays.iter().any(|at| a.grows_louder_at(*at)), "{ms} {found:?} {strays:?}");
+        }
+    }
+
+    #[test]
+    fn a_whole_loop_has_nothing_out_of_place_and_a_note_s_end_grows_no_louder() {
+        let whole = kicks_at((0..12).map(|i| 500.0 * i as f32));
+        for (ms, a) in over_the_edge(&whole) {
+            let found = a.strikes_like(&kick());
+            assert_eq!(a.out_of_place(&found, &a.inside(&found), &[0.0, 500.0, 1000.0, 1500.0], 2000.0, 12.0), [0.0f32; 0], "{ms}");
+        }
+        let mut notes = blank(6000.0);
+        for i in 0..12 { add(&mut notes, 500.0 * i as f32, &saw(65.4, 170.0, 0.2, 12)); }
+        let a = cut(&notes, 2100.0, 2000.0);
+        for i in 0..4 { assert!(!a.grows_louder_at(70.0 + 500.0 * i as f32) && a.grows_louder_at(400.0 + 500.0 * i as f32)); }
+    }
+
+    #[test]
+    fn a_strike_adds_more_than_two_decibels_over_forty_milliseconds() {
+        for hz in [262.0, 1000.0] {
+            for (step_db, counted) in [(-3.0, false), (0.0, false), (1.8, false), (2.2, true), (6.0, true)] {
+                let stepped = tone(hz, 6000.0, |ms| if ms < 3000.0 { -30.0 } else { -30.0 + step_db });
+                assert_eq!(cut(&stepped, 2000.0, 2000.0).grows_louder_at(1000.0), counted, "{hz} {step_db}");
+            }
+            let short = |lasts: f32| cut(&tone(hz, 6000.0, move |ms| if (3000.0..3000.0 + lasts).contains(&ms) { -20.0 } else { -30.0 }), 2000.0, 2000.0).grows_louder_at(1000.0);
+            assert_eq!((short(2.0), short(5.0)), (false, true), "{hz}");
+        }
+    }
+
+    #[test]
+    fn how_far_a_line_was_judged_is_told() {
+        let quiet = vec![0i16; 2 * RATE as usize];
+        let reach = |running, calm, after: usize| Around::new(&quiet, &quiet, &quiet[..after], running, calm).reach(true);
+        let all = quiet.len();
+        assert_eq!([reach(true, true, all), reach(true, false, all), reach(false, true, all), reach(true, true, 0)], [Reach::BothEnds, Reach::EndOnly, Reach::RecordingAlone, Reach::RecordingAlone]);
+        assert_eq!(Around::new(&quiet, &quiet, &quiet, true, true).reach(false), Reach::RecordingAlone);
     }
 
     #[test]

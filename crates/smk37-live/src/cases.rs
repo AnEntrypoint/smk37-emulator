@@ -1,5 +1,5 @@
 use crate::examine::Examination;
-use crate::hear::{at_places, cents, every, Around, Sound, KEPT_AROUND_MS, RATE};
+use crate::hear::{at_places, cents, every, Around, Reach, Sound, KEPT_AROUND_MS, RATE};
 use crate::keyboard::*;
 use crate::midi::LINK;
 use crate::partner::{Partner, Refusal};
@@ -23,6 +23,8 @@ const PIXELS_ONE_SEES: usize = 12;
 const START: u64 = 2000;
 const JOINED: u64 = 3200;
 const KNOBS: usize = 8;
+const SETUPS: [&str; 5] = ["S", "K", "M", "A", "S>M"];
+const WAYS: [&str; 2] = ["cold", "strict"];
 const CALM_MS: u64 = 600;
 const ROUND_MS: f32 = 2000.0;
 const SHORTEST_ROUND_MS: f32 = 1000.0;
@@ -59,6 +61,7 @@ struct Player<'a> {
     recordings: HashMap<String, Vec<Sound>>,
     around: HashMap<String, Around>,
     calm_since: u64,
+    strikes: Vec<Value>,
     pressed: HashMap<String, f32>,
     presses: usize,
     watched: HashMap<String, f32>,
@@ -165,7 +168,7 @@ impl<'a> Player<'a> {
 
     fn new(known: &'a Known, package: &'a [u8], flash: &[u8], strict: bool, partners: &'a (dyn Fn() -> Box<dyn Partner> + Sync)) -> Result<Player<'a>, String> {
         Ok(Player { k: Keyboard::on(package, Some(flash), Setup { strict, radio: partners().by_radio(), examine: known.examine, battery: known.battery, bootloader: known.bootloader, ..Default::default() })?, known, package, strict, jack: vec![], starts: vec![], began: HashMap::new(), partner: partners(), heard: vec![],
-            looks: vec![], recordings: HashMap::new(), around: HashMap::new(), calm_since: 0, pressed: HashMap::new(), presses: 0, watched: HashMap::new(), noted: vec![], picture: None, late: 0, dials: vec![], lights: vec![], acted: 0, moved: 0, problems: vec![] })
+            looks: vec![], recordings: HashMap::new(), around: HashMap::new(), calm_since: 0, strikes: vec![], pressed: HashMap::new(), presses: 0, watched: HashMap::new(), noted: vec![], picture: None, late: 0, dials: vec![], lights: vec![], acted: 0, moved: 0, problems: vec![] })
     }
     fn now(&self) -> u64 { self.k.microseconds() / 1000 }
     fn wrong(&mut self, line: &str, why: String) { let at = self.now(); self.problems.push(Problem { at, text: format!("{line}: {why}") }); }
@@ -326,8 +329,14 @@ impl<'a> Player<'a> {
         found.iter().any(|zero| places.iter().all(|p| found.iter().any(|f| { let off = (f - zero - p).rem_euclid(length); off < 12.0 || off > length - 12.0 })))
     }
 
-    fn judge_strikes(&self, w: &[String], a: &Around) -> (bool, String) {
-        let told = |found: &[f32], right: Result<(), String>| (right.is_ok(), format!("{} heard at {found:.0?} of 0 to {:.0} ms", right.err().unwrap_or_default(), a.length()));
+    fn judge_strikes(&self, w: &[String], a: &Around) -> Verdict {
+        let told = |found: &[f32], right: Result<(), String>, by_rounds: bool, also: Vec<f32>| {
+            let reach = a.reach(by_rounds);
+            let others = if also.is_empty() { String::new() } else { format!(", in no named place {also:.0?}") };
+            let why = format!("{} heard at {found:.0?} of 0 to {:.0} ms{others}; judged {}", right.as_ref().err().cloned().unwrap_or_default(), a.length(), reach_in_words(reach));
+            Verdict { right: right.is_ok(), why, reach: Some(reach), also }
+        };
+        let plain = |right: bool, why: String| Verdict { right, why, reach: None, also: vec![] };
         let numbers = |from: usize| w[from..].iter().map(|x| number(x)).collect::<Vec<f32>>();
         let since = |found: &[f32], places: &[f32]| found.iter().map(|f| f - places[0]).collect::<Vec<f32>>();
         let old = |right: bool| if right { Ok(()) } else { Err(String::new()) };
@@ -335,42 +344,48 @@ impl<'a> Player<'a> {
             ("has" | "lacks", what) if w.get(4).is_some_and(|x| x == "at") => {
                 let (places, kicks, found) = (numbers(5), a.inside(&self.struck(a, "drum", "L1")), self.struck(a, what, &w[3]));
                 let inside = a.inside(&found);
-                let right = if a.goes_round(ROUND_MS) {
-                    let zeros = if kicks.is_empty() { since(&inside, &places) } else { kicks.clone() };
+                let (rounds, zeros) = (a.goes_round(ROUND_MS), if kicks.is_empty() { since(&inside, &places) } else { kicks.clone() });
+                let right = if rounds {
                     a.in_places(&found, &zeros, &places, a.length(), 14.0)
                 } else {
                     old(kicks.iter().any(|zero| places.iter().all(|p| inside.iter().any(|f| { let off = (f - zero - p).rem_euclid(ROUND_MS); off < 14.0 || off > ROUND_MS - 14.0 })))
                         || kicks.is_empty() && self.round(&inside, &places.iter().map(|p| p - places[0]).collect::<Vec<_>>(), ROUND_MS))
                 };
-                let (right, why) = told(&found, right);
-                (right, format!("{why}, kick at {kicks:.0?}"))
+                let also = if rounds { a.out_of_place(&found, &zeros, &places, a.length(), 14.0) } else { vec![] };
+                let verdict = told(&found, right, rounds, also);
+                Verdict { why: format!("{}, kick at {kicks:.0?}", verdict.why), ..verdict }
             }
             (verb @ ("has" | "lacks"), what) => {
                 let found = a.inside(&self.struck(a, what, &w[3]));
-                (found.is_empty() == (verb == "lacks"), format!("heard at {found:.0?}"))
+                plain(found.is_empty() == (verb == "lacks"), format!("heard at {found:.0?}"))
             }
             ("onsets", "at") => {
                 let (places, found) = (numbers(3), a.strikes());
-                let inside = a.inside(&found);
-                let right = if a.goes_round(ROUND_MS) { a.in_places(&found, &since(&inside, &places), &places, a.length(), 12.0) } else { old(self.round(&inside, &places, ROUND_MS) || at_places(&inside, &places)) };
-                told(&found, right)
+                let (inside, rounds) = (a.inside(&found), a.goes_round(ROUND_MS));
+                let zeros = since(&inside, &places);
+                let also = if rounds { a.out_of_place(&found, &zeros, &places, a.length(), 12.0) } else { vec![] };
+                let strays: Vec<f32> = also.iter().cloned().filter(|at| a.grows_louder_at(*at)).collect();
+                let right = if rounds { a.in_places(&found, &zeros, &places, a.length(), 12.0).and_then(|()| if strays.is_empty() { Ok(()) } else { Err(format!("struck out of place at {strays:.0?}")) }) } else { old(self.round(&inside, &places, ROUND_MS) || at_places(&inside, &places)) };
+                told(&found, right, rounds, also)
             }
-            ("repeats", _) => { let found = a.strikes(); told(&found, a.comes_again(&found, number(&w[3]))) }
+            ("repeats", _) => { let found = a.strikes(); told(&found, a.comes_again(&found, number(&w[3])), true, vec![]) }
             ("onsets", count) if w[3] == "in" => {
                 let (found, kicks) = (a.inside(&self.struck(a, "key", "U1")), a.inside(&self.struck(a, "drum", "L1")));
                 let clear = found.iter().all(|f| kicks.iter().all(|k| (f - k).abs() > 60.0));
-                (clear && (found.len() as f32 - number(count)).abs() <= 1.0, format!("{} notes at {found:.0?}, kick at {kicks:.0?}", found.len()))
+                plain(clear && (found.len() as f32 - number(count)).abs() <= 1.0, format!("{} notes at {found:.0?}, kick at {kicks:.0?}", found.len()))
             }
             (_, count) => {
                 let found = if w.len() > 5 { self.struck(a, &w[6], &w[7]) } else { a.strikes() };
-                told(&found, a.steady(&found, number(count) as usize, number(&w[4])))
+                let (count, gap) = (number(count) as usize, number(&w[4]));
+                told(&found, a.steady(&found, count, gap), a.is_rounds_of(count, gap), vec![])
             }
         }
     }
 
     fn judge(&mut self, line: &str, w: &[String]) {
         if asks_for_strikes(w) && self.recordings.get(&w[0]).and_then(|r| r.last()).is_some_and(|s| !s.silent()) {
-            let (right, why) = self.judge_strikes(w, &self.around[&w[0]]);
+            let Verdict { right, why, reach, also } = self.judge_strikes(w, &self.around[&w[0]]);
+            if let Some(reach) = reach { self.strikes.push(json!({"line": line, "judged": reach_in_words(reach), "right": right, "also_heard_at": also})); }
             return self.check(line, right, why);
         }
         let all = self.recordings.get(&w[0]).cloned().unwrap_or_default();
@@ -741,6 +756,12 @@ fn hue(c: u32) -> &'static str {
     else if b > 0.5 { "cyan" } else if r > 0.5 { "yellow" } else { "green" }
 }
 
+struct Verdict { right: bool, why: String, reach: Option<Reach>, also: Vec<f32> }
+
+fn reach_in_words(reach: Reach) -> &'static str {
+    match reach { Reach::BothEnds => "past both ends", Reach::EndOnly => "past the end only", Reach::RecordingAlone => "on the recording alone" }
+}
+
 fn asks_for_strikes(w: &[String]) -> bool {
     let word = |i: usize| w.get(i).map_or("", String::as_str);
     word(1) == "onsets" || word(1) == "repeats" && number(word(3)) >= SHORTEST_ROUND_MS || matches!(word(1), "has" | "lacks") && (word(4) == "at" || word(2) == "drum" && word(4) != "until")
@@ -754,6 +775,50 @@ fn tap_shape(w: &[String]) -> (u64, f32) {
 
 pub struct Shelf { cases: Vec<Case>, must: Vec<String> }
 
+fn case_of(b: &[String], given: &HashMap<String, Vec<String>>) -> Result<Case, String> {
+    let line = |i: usize| b.get(i).map_or("", String::as_str);
+    let refused = |why: String| Err(format!("{}: {why}", line(0)));
+    if !line(1).starts_with("covers ") { return refused(format!("the second line must begin with \"covers \", it is \"{}\"", line(1))); }
+    let Some(kinds) = line(2).strip_prefix("in ") else { return refused(format!("the third line must begin with \"in \", it is \"{}\"", line(2))) };
+    let (ways, setups): (Vec<&str>, Vec<&str>) = kinds.split_whitespace().partition(|k| WAYS.contains(k));
+    if let Some(unknown) = setups.iter().find(|s| !SETUPS.contains(s)) { return refused(format!("no set-up is named {unknown}; there are {}", SETUPS.join(", "))); }
+    if setups.is_empty() { return refused("it names no set-up".into()); }
+    let wants = |l: &&String| l.strip_prefix("given ").is_some_and(|name| !given.contains_key(name));
+    if let Some(nothing) = b.iter().chain(given.values().flatten()).find(wants) { return refused(format!("\"{nothing}\" is written nowhere")); }
+    Ok(Case { name: line(0)[5..].into(), setups: setups.into_iter().map(String::from).collect(), cold: ways.contains(&"cold"), strict: ways.contains(&"strict"), lines: spread(&b[3..], given) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(text: &str) -> Result<Case, String> {
+        let given = HashMap::from([("beat".to_string(), vec!["tap L1".to_string()])]);
+        case_of(&blocks(text)[0], &given)
+    }
+
+    #[test]
+    fn a_case_as_written_is_read() {
+        let case = read("case one\ncovers x\nin S K S>M strict\ngiven beat\nwait 5").unwrap();
+        assert_eq!((case.setups.join(" "), case.strict, case.cold, case.lines.join(",")), ("S K S>M".into(), true, false, "tap L1,wait 5".into()));
+    }
+
+    #[test]
+    fn a_case_that_would_play_something_else_is_refused() {
+        for (text, told) in [
+            ("case one\nin S strict\ngiven beat\nwait 5", "second line"),
+            ("case one\ncovers x\ngiven beat\nwait 5", "third line"),
+            ("case one\ncovers x", "third line"),
+            ("case one\ncovers x\nin S beat\nwait 5", "named beat"),
+            ("case one\ncovers x\nin strict\nwait 5", "no set-up"),
+            ("case one\ncovers x\nin S\ngiven nothing", "nowhere"),
+        ] {
+            let why = read(text).err().unwrap_or_default();
+            assert!(why.contains(told), "{text}: {why}");
+        }
+    }
+}
+
 impl Shelf {
     pub fn read(folder: &Path, extra: &[PathBuf]) -> Result<Shelf, String> {
         let mut files: Vec<PathBuf> = std::fs::read_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))?.filter_map(|f| f.ok().map(|f| f.path())).filter(|p| p.extension().is_some_and(|e| e == "case")).collect();
@@ -762,9 +827,8 @@ impl Shelf {
         let (mut given, mut cases, mut all) = (HashMap::new(), vec![], vec![]);
         for path in &files { all.extend(blocks(&std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?)); }
         for b in all.iter().filter(|b| b[0].starts_with("given ")) { given.insert(b[0][6..].to_string(), b[1..].to_vec()); }
-        for b in all.iter().filter(|b| b[0].starts_with("case ") && b.len() > 2) {
-            let setups = b[2].split(' ').skip(1).filter(|s| *s != "cold" && *s != "strict").map(String::from).collect();
-            cases.push(Case { name: b[0][5..].into(), setups, cold: b[2].contains(" cold"), strict: b[2].contains(" strict"), lines: spread(&b[3..], &given) });
+        for b in all.iter().filter(|b| b[0].starts_with("case ")) {
+            cases.push(case_of(b, &given)?);
         }
         let must = std::fs::read_to_string(folder.join("ready.txt")).unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
         Ok(Shelf { cases, must })
@@ -810,7 +874,7 @@ impl Order<'_> {
     }
 }
 
-struct Outcome { name: String, setup: String, left_out: Option<String>, problems: Vec<Problem>, seen: Vec<PathBuf>, seconds: f64 }
+struct Outcome { name: String, setup: String, left_out: Option<String>, problems: Vec<Problem>, seen: Vec<PathBuf>, strikes: Vec<Value>, seconds: f64 }
 
 fn renews_what_it_shows(blank: &Known, order: &Order, flash: &[u8]) -> Result<(), String> {
     let mut p = Player::new(blank, &order.build.package, flash, false, order.partners)?;
@@ -901,15 +965,15 @@ fn played(case: &Case, setup: &str, known: &Known, flash: &[u8], order: &Order) 
 }
 
 #[derive(Default)]
-struct End { left_out: Option<String>, problems: Vec<Problem>, seen: Vec<PathBuf> }
+struct End { left_out: Option<String>, problems: Vec<Problem>, seen: Vec<PathBuf>, strikes: Vec<Value> }
 
 impl End {
     fn broken(why: String) -> End { End { problems: vec![Problem { at: 0, text: why }], ..Default::default() } }
     fn of(self, case: &Case, setup: &str, began: std::time::Instant) -> Outcome {
-        Outcome { name: case.name.clone(), setup: setup.into(), left_out: self.left_out, problems: self.problems, seen: self.seen, seconds: began.elapsed().as_secs_f64() }
+        Outcome { name: case.name.clone(), setup: setup.into(), left_out: self.left_out, problems: self.problems, seen: self.seen, strikes: self.strikes, seconds: began.elapsed().as_secs_f64() }
     }
     fn to_text(&self) -> String {
-        json!({"left_out": self.left_out, "problems": self.problems.iter().map(|p| json!([p.at, p.text])).collect::<Vec<_>>(), "seen": self.seen}).to_string()
+        json!({"left_out": self.left_out, "problems": self.problems.iter().map(|p| json!([p.at, p.text])).collect::<Vec<_>>(), "seen": self.seen, "strikes": self.strikes}).to_string()
     }
     fn from_text(text: &str) -> Option<End> {
         let v: Value = serde_json::from_str(text).ok()?;
@@ -917,6 +981,7 @@ impl End {
             left_out: v["left_out"].as_str().map(String::from),
             problems: v["problems"].as_array()?.iter().map(|p| Some(Problem { at: p[0].as_u64()?, text: p[1].as_str()?.into() })).collect::<Option<_>>()?,
             seen: v["seen"].as_array()?.iter().map(|p| p.as_str().map(PathBuf::from)).collect::<Option<_>>()?,
+            strikes: v["strikes"].as_array()?.clone(),
         })
     }
 }
@@ -950,7 +1015,7 @@ fn judged(mut p: Player, why: Option<Box<dyn std::any::Any + Send>>, order: &Ord
     if let Some(why) = why { let at = p.now(); p.problems.insert(0, Problem { at, text: format!("stopped: {}", crate::reason(why)) }); }
     p.problems.sort_by_key(|x| x.at);
     let seen = evidence(&p, &order.results, label);
-    End { left_out: None, problems: p.problems, seen }
+    End { left_out: None, problems: p.problems, seen, strikes: p.strikes }
 }
 
 pub fn run(order: &Order) -> Result<(bool, Value), String> {
@@ -978,10 +1043,13 @@ pub fn run(order: &Order) -> Result<(bool, Value), String> {
     let wrong = outcomes.iter().filter(|o| !o.problems.is_empty()).count();
     let broken = outcomes.iter().filter(|o| (!o.problems.is_empty() || o.left_out.is_some()) && order.shelf.must.contains(&o.name)).count();
     if !order.quiet { println!("{} of {} played right, {left_out} left out; {broken} of those that must pass did not", outcomes.len() - wrong - left_out, outcomes.len()); }
+    let judged = |reach: Reach| outcomes.iter().flat_map(|o| &o.strikes).filter(|s| s["judged"] == reach_in_words(reach)).count();
+    let lines = [Reach::BothEnds, Reach::EndOnly, Reach::RecordingAlone].map(|reach| (reach_in_words(reach), judged(reach)));
+    if !order.quiet && lines.iter().any(|l| l.1 > 0) { println!("lines on strikes judged {}", lines.map(|(how, n)| format!("{how}: {n}")).join(", ")); }
     let all = outcomes.iter().map(|o| json!({
         "case": o.name, "setup": o.setup, "right": o.problems.is_empty() && o.left_out.is_none(), "left_out": o.left_out, "seconds": o.seconds,
         "wrong": o.problems.iter().map(|p| json!({"at_ms": p.at, "what": p.text})).collect::<Vec<_>>(),
-        "evidence": o.seen, "again": again(order, o),
+        "strikes": o.strikes, "evidence": o.seen, "again": again(order, o),
     })).collect::<Vec<_>>();
     let only_ready = order.wanted.iter().any(|w| w == "all" || w == "ready");
     let trouble = order.shelf.trouble_with_ready().filter(|_| only_ready);
@@ -996,6 +1064,11 @@ fn tell(o: &Outcome, order: &Order) {
     let mut text = format!("{} {} [{}] {:.1} s\n", if o.left_out.is_some() { "left" } else if o.problems.is_empty() { "ok  " } else { "FAIL" }, o.name, o.setup, o.seconds);
     if let Some(why) = &o.left_out { text += &format!("       {why}\n"); }
     for p in &o.problems { text += &format!("       {:>6} ms  {}\n", p.at, p.text); }
+    for s in &o.strikes {
+        let (judged, also) = (s["judged"].as_str().unwrap_or(""), s["also_heard_at"].as_array().cloned().unwrap_or_default());
+        let others = if also.is_empty() { String::new() } else { format!(", also heard in no named place at {:.0?} ms", also.iter().filter_map(Value::as_f64).collect::<Vec<_>>()) };
+        if judged != reach_in_words(Reach::BothEnds) || !others.is_empty() { text += &format!("       {}: judged {judged}{others}\n", s["line"].as_str().unwrap_or("")); }
+    }
     for path in &o.seen { text += &format!("       {}\n", path.display()); }
     if !o.problems.is_empty() { text += &format!("       again: {}\n", again(order, o)); }
     print!("{text}");
