@@ -190,12 +190,13 @@ impl Sound {
             alike > 0.8 && scale > 0.2
         }).collect()
     }
+    pub fn plain(samples: Vec<f32>) -> Sound { Sound(samples, vec![]) }
+    pub fn colour(&self) -> Vec<f32> {
+        let parts: Vec<Vec<f32>> = self.0.chunks(WINDOW / 2).enumerate().map(|(i, _)| bands(&self.0[i * WINDOW / 2..(i * WINDOW / 2 + WINDOW).min(self.0.len())])).collect();
+        (0..24).map(|b| db(parts.iter().map(|p| p[b]).sum::<f32>() / parts.len().max(1) as f32 + 1e-7)).collect()
+    }
     pub fn far_from(&self, other: &Sound) -> f32 {
-        let shape = |s: &Sound| -> Vec<f32> {
-            let parts: Vec<Vec<f32>> = s.0.chunks(WINDOW / 2).enumerate().map(|(i, _)| bands(&s.0[i * WINDOW / 2..(i * WINDOW / 2 + WINDOW).min(s.0.len())])).collect();
-            (0..24).map(|b| db(parts.iter().map(|p| p[b]).sum::<f32>() / parts.len().max(1) as f32 + 1e-7)).collect()
-        };
-        shape(self).iter().zip(shape(other)).map(|(a, b)| (a - b).abs()).sum::<f32>() / 24.0
+        self.colour().iter().zip(other.colour()).map(|(a, b)| (a - b).abs()).sum::<f32>() / 24.0
     }
     pub fn above(&self, hz: f32) -> f32 {
         let taken = |s: &[f32]| spectrum(s, 8192)[(hz * 8192.0 / RATE).ceil() as usize..].iter().sum::<f32>() * 16.0 / 3.0 / 8192.0 / s.len() as f32;

@@ -1,5 +1,6 @@
 use crate::examine::Examination;
 use crate::faults::Fault;
+use crate::flaws;
 use crate::hear::{every, Around, Drum, Reach, Sound, KEPT_AROUND_MS, RATE};
 use crate::judge::{asks_for_strikes, reach_in_words, Ears, Judge, Verdict};
 use crate::keyboard::*;
@@ -94,6 +95,8 @@ struct Player<'a> {
     planted: HashSet<String>,
     fault: Option<Fault>,
     faults: Vec<Value>,
+    flaws: Vec<Value>,
+    prints: Vec<Value>,
     around: HashMap<String, Around>,
     calm_since: u64,
     strikes: Vec<Value>,
@@ -210,7 +213,7 @@ impl<'a> Player<'a> {
 
     fn new(known: &'a Known, package: &'a [u8], flash: &[u8], strict: bool, partners: &'a (dyn Fn() -> Box<dyn Partner> + Sync)) -> Result<Player<'a>, String> {
         Ok(Player { k: Keyboard::on(package, Some(flash), Setup { strict, radio: partners().by_radio(), examine: known.examine, battery: known.battery, bootloader: known.bootloader, ..Default::default() })?, known, package, strict, jack: vec![], starts: vec![], began: HashMap::new(), partner: partners(), heard: vec![],
-            looks: vec![], recordings: HashMap::new(), sides: HashMap::new(), line: 0, writes_before: 0, waiting: 0, plant: None, planted: HashSet::new(), fault: None, faults: vec![], around: HashMap::new(), calm_since: 0, strikes: vec![], as_it_stands: HashMap::new(), turned: HashMap::new(), held: vec![], not_known: vec![], pressed: HashMap::new(), presses: 0, watched: HashMap::new(), noted: vec![], picture: None, late: 0, dials: vec![], lights: vec![], acted: 0, moved: 0, problems: vec![] })
+            looks: vec![], recordings: HashMap::new(), sides: HashMap::new(), line: 0, writes_before: 0, waiting: 0, plant: None, planted: HashSet::new(), fault: None, faults: vec![], flaws: vec![], prints: vec![], around: HashMap::new(), calm_since: 0, strikes: vec![], as_it_stands: HashMap::new(), turned: HashMap::new(), held: vec![], not_known: vec![], pressed: HashMap::new(), presses: 0, watched: HashMap::new(), noted: vec![], picture: None, late: 0, dials: vec![], lights: vec![], acted: 0, moved: 0, problems: vec![] })
     }
     fn now(&self) -> u64 { self.k.microseconds() / 1000 }
     fn wrong(&mut self, line: &str, why: String) {
@@ -375,6 +378,14 @@ impl<'a> Player<'a> {
         let (before, heard) = self.k.m.soc.periph.audio.split_at(from & !1);
         let sound = Sound::after(before, heard);
         self.sides.insert(name.into(), Sound::side(heard));
+        if self.fault.is_none() {
+            let number = self.recordings.get(name).map_or(0, Vec::len);
+            self.prints.push(json!({"recording": name, "number": number, "print": crate::prints::print(&Sound::stereo(heard), &self.sides[name])}));
+            let around = Sound::stereo(heard);
+            let starts: Vec<f32> = around.onsets().into_iter().filter(|at| around.part(*at, at + 40.0).loudness() - around.part(at - 40.0, *at).loudness() > 2.0).collect();
+            let began = self.began[name];
+            self.flaws.extend(flaws::found_in(heard, &starts).into_iter().map(|f| json!({"kind": f.kind, "recording": name, "began_ms": began, "at_ms": f.at_ms, "what": f.text})));
+        }
         let to = self.k.m.soc.periph.audio.len();
         self.recordings.entry(name.into()).or_default().push(sound);
         if for_strikes {
@@ -808,6 +819,15 @@ mod tests {
     }
 
     #[test]
+    fn only_recordings_that_were_given_and_sound_otherwise_are_told() {
+        let print = |level: f64| json!({"silent": false, "measures": {"level": level}, "colour": [level], "course": [level]});
+        let given = format!("a[S] x 0\t{}\nb[S] x 0\t{}\n", print(-20.0), print(-20.0));
+        let told = other_prints(&given, &[("a[S] x 0".into(), print(-20.0)), ("b[S] x 0".into(), print(-26.0)), ("c[S] x 0".into(), print(-9.0))]);
+        assert_eq!(told.len(), 1);
+        assert!(told[0].starts_with("b[S] x 0: level -20.00 to -26.00 dB"), "{told:?}");
+    }
+
+    #[test]
     fn a_fault_that_is_heard_is_told_before_one_that_is_only_shown() {
         let shown = json!({"kind": "shown", "line": "dial K4 5: reached only 0", "at_ms": 5});
         let heard = json!({"kind": "heard", "line": "x darker than a: no", "at_ms": 9});
@@ -880,6 +900,8 @@ pub struct Order<'a> {
     pub between: Option<String>,
     pub plant: Option<Planted>,
     pub fault: Option<Fault>,
+    pub keep_prints: Option<PathBuf>,
+    pub given_prints: Option<PathBuf>,
 }
 
 impl Order<'_> {
@@ -890,7 +912,7 @@ impl Order<'_> {
     }
 }
 
-struct Outcome { name: String, setup: String, left_out: Option<String>, problems: Vec<Problem>, not_known: Vec<Problem>, seen: Vec<PathBuf>, strikes: Vec<Value>, faults: Vec<Value>, seconds: f64 }
+struct Outcome { name: String, setup: String, left_out: Option<String>, problems: Vec<Problem>, not_known: Vec<Problem>, seen: Vec<PathBuf>, strikes: Vec<Value>, faults: Vec<Value>, flaws: Vec<Value>, prints: Vec<Value>, seconds: f64 }
 
 fn renews_what_it_shows(blank: &Known, order: &Order, flash: &[u8]) -> Result<(), String> {
     let mut p = Player::new(blank, &order.build.package, flash, false, order.partners)?;
@@ -978,7 +1000,7 @@ fn played(case: &Case, setup: &str, known: &Known, flash: &[u8], order: &Order) 
 }
 
 #[derive(Default)]
-struct End { left_out: Option<String>, problems: Vec<Problem>, not_known: Vec<Problem>, seen: Vec<PathBuf>, strikes: Vec<Value>, faults: Vec<Value> }
+struct End { left_out: Option<String>, problems: Vec<Problem>, not_known: Vec<Problem>, seen: Vec<PathBuf>, strikes: Vec<Value>, faults: Vec<Value>, flaws: Vec<Value>, prints: Vec<Value> }
 
 fn problems(from: &Value) -> Option<Vec<Problem>> {
     from.as_array()?.iter().map(|p| Some(Problem { at: p[0].as_u64()?, text: p[1].as_str()?.into() })).collect()
@@ -987,11 +1009,11 @@ fn problems(from: &Value) -> Option<Vec<Problem>> {
 impl End {
     fn broken(why: String) -> End { End { problems: vec![Problem { at: 0, text: why }], ..Default::default() } }
     fn of(self, case: &Case, setup: &str, began: std::time::Instant) -> Outcome {
-        Outcome { name: case.name.clone(), setup: setup.into(), left_out: self.left_out, problems: self.problems, not_known: self.not_known, seen: self.seen, strikes: self.strikes, faults: self.faults, seconds: began.elapsed().as_secs_f64() }
+        Outcome { name: case.name.clone(), setup: setup.into(), left_out: self.left_out, problems: self.problems, not_known: self.not_known, seen: self.seen, strikes: self.strikes, faults: self.faults, flaws: self.flaws, prints: self.prints, seconds: began.elapsed().as_secs_f64() }
     }
     fn to_text(&self) -> String {
         let told = |all: &[Problem]| all.iter().map(|p| json!([p.at, p.text])).collect::<Vec<_>>();
-        json!({"left_out": self.left_out, "problems": told(&self.problems), "not_known": told(&self.not_known), "seen": self.seen, "strikes": self.strikes, "faults": self.faults}).to_string()
+        json!({"left_out": self.left_out, "problems": told(&self.problems), "not_known": told(&self.not_known), "seen": self.seen, "strikes": self.strikes, "faults": self.faults, "flaws": self.flaws, "prints": self.prints}).to_string()
     }
     fn from_text(text: &str) -> Option<End> {
         let v: Value = serde_json::from_str(text).ok()?;
@@ -1002,6 +1024,8 @@ impl End {
             seen: v["seen"].as_array()?.iter().map(|p| p.as_str().map(PathBuf::from)).collect::<Option<_>>()?,
             strikes: v["strikes"].as_array()?.clone(),
             faults: v["faults"].as_array()?.clone(),
+            flaws: v["flaws"].as_array()?.clone(),
+            prints: v["prints"].as_array()?.clone(),
         })
     }
 }
@@ -1035,7 +1059,7 @@ fn judged(mut p: Player, why: Option<Box<dyn std::any::Any + Send>>, order: &Ord
     if let Some(why) = why.filter(|why| !why.is::<Caught>()) { let at = p.now(); p.problems.insert(0, Problem { at, text: format!("stopped: {}", crate::reason(why)) }); }
     p.problems.sort_by_key(|x| x.at);
     let seen = evidence(&p, &order.results, label);
-    End { left_out: None, problems: p.problems, not_known: p.not_known, seen, strikes: p.strikes, faults: p.faults }
+    End { left_out: None, problems: p.problems, not_known: p.not_known, seen, strikes: p.strikes, faults: p.faults, flaws: p.flaws, prints: p.prints }
 }
 
 pub fn run(order: &Order) -> Result<(bool, Value), String> {
@@ -1069,6 +1093,12 @@ pub fn run(order: &Order) -> Result<(bool, Value), String> {
     let judged = |reach: Reach| outcomes.iter().flat_map(|o| &o.strikes).filter(|s| s["judged"] == reach_in_words(reach)).count();
     let lines = [Reach::BothEnds, Reach::EndOnly, Reach::RecordingAlone].map(|reach| (reach_in_words(reach), judged(reach)));
     if !order.quiet && lines.iter().any(|l| l.1 > 0) { println!("lines on strikes judged {}", lines.map(|(how, n)| format!("{how}: {n}")).join(", ")); }
+    let flaws: Vec<&str> = outcomes.iter().flat_map(|o| &o.flaws).filter_map(|f| f["kind"].as_str()).collect();
+    let kinds: std::collections::BTreeSet<&str> = flaws.iter().cloned().collect();
+    if !order.quiet { println!("flaws in the recordings, told and not yet counted as wrong: {}", if kinds.is_empty() { "none".into() } else { kinds.iter().map(|kind| format!("{kind} {}", flaws.iter().filter(|f| *f == kind).count())).collect::<Vec<_>>().join(", ") }); }
+    let other_than_given = match &order.given_prints { None => vec![], Some(path) => other_prints(&std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?, &prints_of(&outcomes)) };
+    if !order.quiet { for one in &other_than_given { println!("not as in the package given last: {one}"); } }
+    if let Some(path) = &order.keep_prints { std::fs::write(path, prints_of(&outcomes).iter().map(|(place, print)| format!("{place}\t{print}\n")).collect::<String>()).map_err(|e| format!("{}: {e}", path.display()))?; }
     let planted: Vec<String> = outcomes.iter().filter(|o| o.problems.is_empty()).flat_map(|o| &o.faults).map(how_it_ended).collect();
     let ended = |how: &str| planted.iter().filter(|p| p.split(',').next() == Some(how)).count();
     if !order.quiet && !planted.is_empty() { println!("{} planted faults: {}", planted.len(), KINDS_OF_CHECKS.iter().cloned().chain(["missed", "stopped"]).map(|how| format!("{how} {}", ended(how))).collect::<Vec<_>>().join(", ")); }
@@ -1076,13 +1106,22 @@ pub fn run(order: &Order) -> Result<(bool, Value), String> {
         "case": o.name, "setup": o.setup, "right": o.problems.is_empty() && o.not_known.is_empty() && o.left_out.is_none(), "left_out": o.left_out, "seconds": o.seconds,
         "wrong": o.problems.iter().map(|p| json!({"at_ms": p.at, "what": p.text})).collect::<Vec<_>>(),
         "not_known": o.not_known.iter().map(|p| json!({"at_ms": p.at, "what": p.text})).collect::<Vec<_>>(),
-        "strikes": o.strikes, "faults": o.faults, "evidence": o.seen, "again": again(order, o),
+        "strikes": o.strikes, "faults": o.faults, "flaws": o.flaws, "evidence": o.seen, "again": again(order, o),
     })).collect::<Vec<_>>();
     let only_ready = order.wanted.iter().any(|w| w == "all" || w == "ready");
     let trouble = order.shelf.trouble_with_ready().filter(|_| only_ready);
     if let Some(why) = trouble.as_ref().filter(|_| !order.quiet) { println!("{why}"); }
     let nothing_played = outcomes.len() == left_out;
-    Ok((if only_ready { broken == 0 && trouble.is_none() } else { wrong == 0 && not_known == 0 && !nothing_played }, json!({"trouble": trouble, "build": order.build.name, "played": outcomes.len(), "wrong": wrong, "not_known": not_known, "lines_not_known": doubtful, "must_but_wrong": broken, "cases": all})))
+    Ok((if only_ready { broken == 0 && trouble.is_none() } else { wrong == 0 && not_known == 0 && !nothing_played }, json!({"trouble": trouble, "build": order.build.name, "played": outcomes.len(), "wrong": wrong, "not_known": not_known, "lines_not_known": doubtful, "must_but_wrong": broken, "other_than_given": other_than_given, "cases": all})))
+}
+
+fn prints_of(outcomes: &[Outcome]) -> Vec<(String, Value)> {
+    outcomes.iter().flat_map(|o| o.prints.iter().map(move |p| (format!("{}[{}] {} {}", o.name, o.setup, p["recording"].as_str().unwrap_or(""), p["number"]), p["print"].clone()))).collect()
+}
+
+fn other_prints(given: &str, now: &[(String, Value)]) -> Vec<String> {
+    let given: HashMap<&str, Value> = given.lines().filter_map(|l| l.split_once('\t')).filter_map(|(place, print)| Some((place, serde_json::from_str(print).ok()?))).collect();
+    now.iter().filter_map(|(place, print)| { let told = crate::prints::changed(given.get(place.as_str())?, print); (!told.is_empty()).then(|| format!("{place}: {}", told.join(", "))) }).collect()
 }
 
 fn how_it_ended(fault: &Value) -> String {
@@ -1104,6 +1143,7 @@ fn tell(o: &Outcome, order: &Order) {
         if judged != NOT_KNOWN && judged != reach_in_words(Reach::BothEnds) || !others.is_empty() { text += &format!("       {}: judged {judged}{others}\n", s["line"].as_str().unwrap_or("")); }
     }
     if o.problems.is_empty() { for fault in &o.faults { text += &format!("       fault {}: {}\n", fault["fault"].as_str().unwrap_or(""), how_it_ended(fault)); } }
+    for flaw in &o.flaws { text += &format!("       flaw in {}: {}\n", flaw["recording"].as_str().unwrap_or(""), flaw["what"].as_str().unwrap_or("")); }
     for path in &o.seen { text += &format!("       {}\n", path.display()); }
     if !o.problems.is_empty() || !o.not_known.is_empty() { text += &format!("       again: {}\n", again(order, o)); }
     print!("{text}");

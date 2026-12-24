@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths: ['crates/fm1-core/**', 'crates/fm1-isa/**', 'crates/fm1-soc/**', 'crates/smk37-live/**', 'isa/**', 'tool/**', 'Cargo.lock', '.github/workflows/smk37.yml']
-concurrency: {group: smk37, cancel-in-progress: true}
+concurrency: {group: 'smk37-${{ github.ref }}', cancel-in-progress: true}
 permissions: {contents: read}
 jobs:
   tool:
