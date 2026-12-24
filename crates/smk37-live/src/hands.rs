@@ -94,8 +94,8 @@ impl Sheet<'_> {
             self.put(at_us, format!("key {key} 1"));
         } else if let Some(button) = button_of(control) { self.put(at_us, format!("button {button} 1")); }
         else if control == "PEDAL" { self.put(at_us, format!("analog {} {}", smk::ANALOG_PEDAL, smk::PEDAL_DOWN)); }
-        else if control == "PITCH" { let to = 440 + self.c.below(200); self.put(at_us, format!("analog {} {to}", smk::ANALOG_PITCH)); }
-        else if control == "MOD" { let to = 440 + self.c.below(180); self.put(at_us, format!("analog {} {to}", smk::ANALOG_MOD)); }
+        else if control == "PITCH" { let to = smk::PITCH_BOTTOM as u64 + self.c.below((smk::PITCH_TOP - smk::PITCH_BOTTOM) as u64 + 1); self.put(at_us, format!("analog {} {to}", smk::ANALOG_PITCH)); }
+        else if control == "MOD" { let to = smk::MOD_TOP as u64 + self.c.below((smk::MOD_REST - smk::MOD_TOP) as u64); self.put(at_us, format!("analog {} {to}", smk::ANALOG_MOD)); }
         else if let Some(pad) = numbered(control, "PAD") { let strength = 600 + self.c.below(420); self.put(at_us, format!("analog {pad} {strength}")); }
     }
     fn up(&mut self, control: &str, at_us: u64) {

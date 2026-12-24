@@ -229,7 +229,7 @@ impl<'a> Stage<'a> {
         }
         for heard in std::mem::take(&mut self.k.heard) {
             if heard.bytes.starts_with(&LINK) { self.partner.hear(&mut self.k, &heard.bytes); }
-            else if let [status, note, velocity] = heard.bytes[..] { self.notes.message("USB", status, note, velocity); }
+            else if let [status, note, velocity] = heard.bytes[..] { self.partner.note(&mut self.k, &heard.bytes); self.notes.message("USB", status, note, velocity); }
         }
         self.partner.step(&mut self.k, now);
         let sound = self.k.take_sound();

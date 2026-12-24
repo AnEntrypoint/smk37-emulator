@@ -279,7 +279,7 @@ impl<'a> Player<'a> {
                 self.jack.push(byte);
             }
             for h in std::mem::take(&mut self.k.heard) {
-                if h.bytes.starts_with(&LINK) { self.partner.hear(&mut self.k, &h.bytes); } else { self.heard.push(h.bytes); }
+                if h.bytes.starts_with(&LINK) { self.partner.hear(&mut self.k, &h.bytes); } else { self.partner.note(&mut self.k, &h.bytes); self.heard.push(h.bytes); }
             }
             let by_radio = self.partner.step(&mut self.k, at);
             self.heard.extend(by_radio);
@@ -659,7 +659,7 @@ impl<'a> Player<'a> {
                 "wheel" if self.lets_through(&w[1], true).is_none() => self.pass(200),
                 "wheel" => {
                     let wheel = self.lets_through(&w[1], true).unwrap_or_default();
-                    let (ch, rest, top, bottom) = if wheel == "PITCH" { (smk::ANALOG_PITCH, smk::PITCH_REST, 640, 440) } else { (smk::ANALOG_MOD, smk::MOD_REST, 440, smk::MOD_REST) };
+                    let (ch, rest, top, bottom) = if wheel == "PITCH" { (smk::ANALOG_PITCH, smk::PITCH_REST, smk::PITCH_TOP, smk::PITCH_BOTTOM) } else { (smk::ANALOG_MOD, smk::MOD_REST, smk::MOD_TOP, smk::MOD_REST) };
                     self.k.act(Action::Adc { ch, value: match w[2].as_str() { "top" => top, "bottom" => bottom, _ => rest } });
                     self.calm_since = self.now();
                     self.pass(200);
@@ -864,6 +864,35 @@ mod tests {
     }
 
     #[test]
+    fn shares_take_every_run_once_and_end_alike() {
+        let seconds: Vec<Option<f64>> = (0..60).map(|i| (i % 7 != 3).then(|| [480.0, 214.0, 30.0, 11.0, 6.0][i % 5])).collect();
+        let split = shares(&seconds, 8);
+        let mut all: Vec<usize> = split.iter().flatten().copied().collect();
+        all.sort();
+        assert_eq!(all, (0..60).collect::<Vec<_>>());
+        let long: Vec<f64> = split.iter().map(|runs| runs.iter().map(|r| seconds[*r].unwrap_or(150.0)).sum()).collect();
+        assert!(long.iter().all(|a| long.iter().all(|b| (a - b).abs() < 220.0)), "{long:?}");
+        assert_eq!(shares(&[Some(9.0), Some(5.0), Some(4.0), Some(1.0)], 2), [vec![0, 3], vec![1, 2]]);
+        assert_eq!(shares(&[None; 5], 2), [vec![0, 2, 4], vec![1, 3]]);
+    }
+
+    #[test]
+    fn times_are_read_as_they_are_kept() {
+        assert_eq!(times_in("a-case[S>M]\t12.5\nb[K]\t3.0\n"), Ok(HashMap::from([("a-case[S>M]".to_string(), 12.5), ("b[K]".to_string(), 3.0)])));
+        assert!(times_in("a-case[S] 12.5").is_err());
+    }
+
+    #[test]
+    fn a_skipped_name_is_in_no_share() {
+        let case = |name: &str| read(&format!("case {name}\ncovers x\nin S K\nwait 5")).unwrap();
+        let shelf = Shelf { cases: vec![case("one"), case("an-evening"), case("two")], must: vec![] };
+        let names = |skipped: &[&str], share| shelf.chosen(&["all".into()], &skipped.iter().map(|s| s.to_string()).collect::<Vec<_>>(), share, &HashMap::new()).iter().map(|(c, s)| run_name(&c.name, s)).collect::<Vec<_>>();
+        assert_eq!(names(&["evening"], None), ["one[S]", "one[K]", "two[S]", "two[K]"]);
+        assert_eq!(names(&[], None).len(), 6);
+        assert_eq!(names(&["evening"], Some((0, 2))).len() + names(&["evening"], Some((1, 2))).len(), 4);
+    }
+
+    #[test]
     fn a_turn_takes_the_time_it_names_or_its_usual_one() {
         assert_eq!(turn_shape(&words("turn K4 -20 over 200")), (-20, 200));
         assert_eq!(turn_shape(&words("turn K4 -3")), (-3, 90));
@@ -935,12 +964,35 @@ impl Shelf {
 
     pub fn list(&self) -> String { self.cases.iter().map(|c| format!("{} [{}]{}\n", c.name, c.setups.join(" "), if self.must.contains(&c.name) { " must pass" } else { "" })).collect() }
 
-    fn chosen(&self, wanted: &[String], share: Option<(usize, usize)>) -> Vec<(&Case, &String)> {
+    fn chosen(&self, wanted: &[String], skipped: &[String], share: Option<(usize, usize)>, took: &HashMap<String, f64>) -> Vec<(&Case, &String)> {
         let taken = |name: &String| wanted.iter().any(|w| w == "all" || w == "ready" && self.must.contains(name) || name.contains(w.split('[').next().unwrap_or(w).trim()));
         let setup = |name: &String, s: &String| wanted.iter().filter(|w| w.contains('[')).all(|w| !name.contains(w.split('[').next().unwrap_or("").trim()) || w.contains(&format!("[{s}]")));
-        self.cases.iter().filter(|c| taken(&c.name)).flat_map(|c| c.setups.iter().filter(move |s| setup(&c.name, s)).map(move |s| (c, s)))
-            .enumerate().filter(|(i, _)| share.is_none_or(|(n, of)| i % of == n % of)).map(|(_, run)| run).collect()
+        let left = |name: &String| !skipped.iter().any(|part| name.contains(part));
+        let runs: Vec<(&Case, &String)> = self.cases.iter().filter(|c| taken(&c.name) && left(&c.name)).flat_map(|c| c.setups.iter().filter(move |s| setup(&c.name, s)).map(move |s| (c, s))).collect();
+        let Some((n, of)) = share else { return runs };
+        let seconds: Vec<Option<f64>> = runs.iter().map(|(c, s)| took.get(&run_name(&c.name, s)).copied()).collect();
+        shares(&seconds, of).swap_remove(n % of).into_iter().map(|i| runs[i]).collect()
     }
+}
+
+fn run_name(name: &str, setup: &str) -> String { format!("{name}[{setup}]") }
+
+fn shares(seconds: &[Option<f64>], of: usize) -> Vec<Vec<usize>> {
+    let known: Vec<f64> = seconds.iter().flatten().copied().collect();
+    let usual = if known.is_empty() { 1.0 } else { known.iter().sum::<f64>() / known.len() as f64 };
+    let mut longest_first: Vec<(usize, f64)> = seconds.iter().map(|s| s.unwrap_or(usual)).enumerate().collect();
+    longest_first.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut shares: Vec<(f64, Vec<usize>)> = vec![(0.0, vec![]); of];
+    for (run, seconds) in longest_first {
+        let least = (0..of).min_by(|a, b| shares[*a].0.total_cmp(&shares[*b].0)).unwrap();
+        shares[least].0 += seconds;
+        shares[least].1.push(run);
+    }
+    shares.into_iter().map(|(_, runs)| runs).collect()
+}
+
+fn times_in(text: &str) -> Result<HashMap<String, f64>, String> {
+    text.lines().filter(|l| !l.is_empty()).map(|l| l.split_once('\t').and_then(|(run, seconds)| Some((run.to_string(), seconds.parse().ok()?))).ok_or(format!("\"{l}\" is no line of --keep-times"))).collect()
 }
 
 pub struct Order<'a> {
@@ -950,7 +1002,10 @@ pub struct Order<'a> {
     pub build: &'a Build,
     pub shelf: &'a Shelf,
     pub wanted: Vec<String>,
+    pub skipped: Vec<String>,
     pub share: Option<(usize, usize)>,
+    pub by_times: Option<PathBuf>,
+    pub keep_times: Option<PathBuf>,
     pub players: usize,
     pub results: PathBuf,
     pub again: String,
@@ -1122,7 +1177,8 @@ fn judged(mut p: Player, why: Option<Box<dyn std::any::Any + Send>>, order: &Ord
 }
 
 pub fn run(order: &Order) -> Result<(bool, Value), String> {
-    let runs = order.shelf.chosen(&order.wanted, order.share);
+    let took = match &order.by_times { None => HashMap::new(), Some(path) => std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|text| times_in(&text)).map_err(|e| format!("{}: {e}", path.display()))? };
+    let runs = order.shelf.chosen(&order.wanted, &order.skipped, order.share, &took);
     if runs.is_empty() { return Err(format!("no case is named {}", order.wanted.join(", "))); }
     let shown = order.build.symbol("shown").ok_or_else(|| format!("{} has no \"shown\", the structure the cases read the screen from", order.build.name))?;
     let blank = Known { shown, drums: vec![], base: 32.7, examine: None, battery: false, bootloader: None };
@@ -1157,6 +1213,7 @@ pub fn run(order: &Order) -> Result<(bool, Value), String> {
     if !order.quiet { println!("flaws in the recordings, told and not yet counted as wrong: {}", if kinds.is_empty() { "none".into() } else { kinds.iter().map(|kind| format!("{kind} {}", flaws.iter().filter(|f| *f == kind).count())).collect::<Vec<_>>().join(", ") }); }
     let other_than_given = match &order.given_prints { None => vec![], Some(path) => other_prints(&std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?, &prints_of(&outcomes)) };
     if !order.quiet { for one in &other_than_given { println!("not as in the package given last: {one}"); } }
+    if let Some(path) = &order.keep_times { std::fs::write(path, outcomes.iter().map(|o| format!("{}\t{:.1}\n", run_name(&o.name, &o.setup), o.seconds)).collect::<String>()).map_err(|e| format!("{}: {e}", path.display()))?; }
     if let Some(path) = &order.keep_prints { std::fs::write(path, prints_of(&outcomes).iter().map(|(place, print)| format!("{place}\t{print}\n")).collect::<String>()).map_err(|e| format!("{}: {e}", path.display()))?; }
     let planted: Vec<String> = outcomes.iter().filter(|o| o.problems.is_empty()).flat_map(|o| &o.faults).map(how_it_ended).collect();
     let ended = |how: &str| planted.iter().filter(|p| p.split(',').next() == Some(how)).count();

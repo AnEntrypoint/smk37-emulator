@@ -9,6 +9,7 @@ impl From<&str> for Refusal { fn from(why: &str) -> Refusal { Refusal::Wrong(why
 pub trait Partner {
     fn join(&mut self);
     fn hear(&mut self, k: &mut Keyboard, frame: &[u8]);
+    fn note(&mut self, _: &mut Keyboard, _: &[u8]) {}
     fn step(&mut self, k: &mut Keyboard, at: u64) -> Vec<Vec<u8>>;
     fn line(&mut self, k: &mut Keyboard, at: u64, words: &[String]) -> Result<u64, Refusal>;
     fn keyboard_restarts(&mut self);
@@ -19,9 +20,10 @@ pub trait Partner {
 }
 
 #[derive(Default)]
-pub struct StandIn { on: bool, frames: u8, to_ko: bool, beats: Option<f32>, since: u64, told: u64, asked: bool, top: u64, states: [u8; 20], closing: Option<usize> }
+pub struct StandIn { on: bool, frames: u8, to_ko: bool, beats: Option<f32>, since: u64, told: u64, asked: bool, top: u64, states: [u8; 20], closing: Option<usize>, live_shapes: bool }
 
 fn seven(v: u32) -> [u8; 2] { [(v & 127) as u8, (v >> 7 & 127) as u8] }
+const TAPS_THE_LIVE_SHAPES: [u8; 2] = [0x9F, 124];
 fn number(w: &str) -> f32 { w.parse().unwrap_or(f32::NAN) }
 
 impl StandIn {
@@ -40,6 +42,7 @@ impl StandIn {
         let length = seven(if state > 2 { 256 } else { 0 });
         self.link(k, 0x11, &[at as u8, state, 100, length[0], length[1], 0, 0]);
     }
+    fn tell_modes(&mut self, k: &mut Keyboard) { self.link(k, 0x21, &[self.live_shapes as u8, 0]); }
     fn tell_time(&mut self, k: &mut Keyboard) {
         let bpm = seven((self.beats.unwrap_or(120.0) * 10.0) as u32);
         let flags = 1 | (self.beats.is_some() as u8) << 3 | (self.to_ko as u8) << 4;
@@ -59,7 +62,10 @@ impl Partner for StandIn {
         if !ours { self.frames = 0; }
         let count = self.frames;
         self.link(k, 1, &[0, 21, 1, count, 0]);
-        if !ours { self.tell_states(k); self.tell_time(k); }
+        if !ours { self.tell_states(k); self.tell_time(k); self.tell_modes(k); }
+    }
+    fn note(&mut self, k: &mut Keyboard, message: &[u8]) {
+        if self.on && message.starts_with(&TAPS_THE_LIVE_SHAPES) && message.last() != Some(&0) { self.live_shapes = !self.live_shapes; self.tell_modes(k); }
     }
     fn step(&mut self, k: &mut Keyboard, at: u64) -> Vec<Vec<u8>> {
         if at >= self.top { if let Some(pad) = self.closing.take() { self.loop_is(k, pad, 3); } }

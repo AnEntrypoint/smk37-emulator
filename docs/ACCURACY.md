@@ -14,7 +14,7 @@ Sure: high = seen on a unit or in several firmwares; middle = one source or a dr
 | Key matrix | columns and rows as wired, the shift chain by SPI2 and by hand on PA3 and PA4 while SPI2 is not on them; `--worn`: 0.9 ms bounce, contacts opening one after the other | codes: factory firmware and a unit. Bounce: the drivers' own waits | codes high, bounce low | a recording of a real key |
 | Ghosting | possible (`diodes: false`), off | three-key combinations in the factory manual work, so there seem to be diodes | middle | three keys held on a unit |
 | Encoders | 4 ms for each contact state, 62 detents a second; `--worn`: 0.9 ms bounce on the contact that moves | upstream; the bounce is the keys' | low | a recording of a real encoder |
-| Faders, wheels, pads | `--worn`: 3 counts of noise, end points 7 and 1014, a hard pad hit pulls the faders by up to 12 | rest values from a unit; an Elite port reported the pull, its size is a guess | low | readings from a unit |
+| Faders, wheels, pads | wheels as one unit was measured: PITCH 445, rest 535, 640; MOD 629 at rest, 474 at the top. `--worn`: 3 counts of noise, end points 7 and 1014, a hard pad hit pulls the faders by up to 12 | rest values from a unit; an Elite port reported the pull, its size is a guess | low | readings from a unit |
 | Converter noise (general) | same switch on the FM-1 | as above | low | |
 | Pad colours | WS2812 frames decoded; not how bright a value looks, nor the current | a unit | high for the decoding | an Elite port saw ghost pads, flicker and crackle at up to 0xFF a channel and stayed within 0x30; cause not separated |
 | Button lights | 19 positions by lit time; SEQ REC and the red of PLAY were exchanged upstream, corrected | `smk_input.h`: both seen lit on a unit | high | |

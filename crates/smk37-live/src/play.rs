@@ -269,8 +269,8 @@ impl Hands {
                 let Some(part) = part else { return };
                 if kind == 0x90 && velocity > 0 { self.press(k, part, velocity); } else { self.release(k, part); }
             }
-            (0xE0, low, high) => { let bend = ((high as i32) << 7 | low as i32) - 8192; self.slide(k, 4, smk::PITCH_REST as i32 + bend * 100 / 8192); }
-            (0xB0, 1, value) => self.slide(k, 5, smk::MOD_REST as i32 - value as i32 * 190 / 127),
+            (0xE0, low, high) => { let bend = ((high as i32) << 7 | low as i32) - 8192; self.slide(k, 4, smk::PITCH_REST as i32 + bend * if bend < 0 { smk::PITCH_REST - smk::PITCH_BOTTOM } else { smk::PITCH_TOP - smk::PITCH_REST } as i32 / 8192); }
+            (0xB0, 1, value) => self.slide(k, 5, smk::MOD_REST as i32 - value as i32 * (smk::MOD_REST - smk::MOD_TOP) as i32 / 127),
             (0xB0, 64, value) => self.slide(k, 6, if value >= 64 { 1000 } else { 20 }),
             _ => {}
         }

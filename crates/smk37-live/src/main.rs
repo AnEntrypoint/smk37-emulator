@@ -33,6 +33,8 @@ firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; with
       --plant still|all    play every right case again with each control it works held still; all: also exchanged with
                            its neighbour, and its release swallowed; says by what the fault was caught, or missed
       --fault \"still K4\"   play with this one fault: still, exchange K4 K5, swallow L1
+      --skip a,b           not the cases with these parts in their names
+      --keep-times file    the seconds of every run; --by-times file shares them out so that all shares end alike
       --keep-prints file   the measures of every recording; --given-prints file tells what sounds otherwise than there
   random               play it like a musician and find what breaks it, --seed n --runs n --seconds n --minutes n
       --setup S,K,M,A      alone, with the KO's clock, linked to the stand-in for the MC-420, both; one after another
@@ -80,7 +82,7 @@ firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; with
 exit code 0: right, 1: something is wrong, 2: it could not run";
 
 const VERBS: [&str; 15] = ["flash", "delay", "time", "compare", "play", "run", "cases", "shot", "listen", "load", "random", "link", "probe", "fetch", "help"];
-const TAKES_A_VALUE: [&str; 38] = ["--keep-prints", "--given-prints", "--plant", "--fault", "--from", "--turn", "--uneven", "--stalls", "--restart", "--bootloader", "--faults", "--against", "--cuts", "--erase-ms", "--limit", "--script", "--listing", "--disassembly", "--read", "--floats", "--times", "--within", "--mc420", "--midi", "--seconds", "--share", "--players", "--at", "--out", "--loss", "--flash", "--modules", "--interval", "--cases", "--symbols", "--seed", "--runs", "--between"];
+const TAKES_A_VALUE: [&str; 41] = ["--skip", "--by-times", "--keep-times", "--keep-prints", "--given-prints", "--plant", "--fault", "--from", "--turn", "--uneven", "--stalls", "--restart", "--bootloader", "--faults", "--against", "--cuts", "--erase-ms", "--limit", "--script", "--listing", "--disassembly", "--read", "--floats", "--times", "--within", "--mc420", "--midi", "--seconds", "--share", "--players", "--at", "--out", "--loss", "--flash", "--modules", "--interval", "--cases", "--symbols", "--seed", "--runs", "--between"];
 const FAULTS_WITHIN_SECONDS: u64 = 60;
 const MISSES_TOLD: usize = 10;
 const USB_RATE: u32 = 48_000;
@@ -178,7 +180,7 @@ fn run_cases(asked: &Asked) -> Result<Answer, String> {
     let partners = || -> Box<dyn Partner> { match &way { Some(way) => Box::new(RealPartner::new(way.clone(), poor, restart.clone(), told)), None => Box::new(StandIn::default()) } };
     let plant = match asked.value("--plant") { None => None, Some("still") => Some(cases::Planted::Still), Some("all") => Some(cases::Planted::All), Some(other) => return Err(format!("--plant {other}: still or all")) };
     if plant.is_some() && way.is_some() { return Err("faults are planted only with the stand-in for the MC-420, not with a real one".into()); }
-    let order = cases::Order { battery: asked.has("--battery"), bootloader: asked.bootloader()?, examine: asked.examination.get().copied(), again: asked.again(&build), build: &build, shelf: &shelf, wanted, share, players, results: asked.results(), partners: &partners, quiet: asked.has("--json"), between: asked.value("--between").map(String::from), plant, fault: asked.value("--fault").map(Fault::read).transpose()?, keep_prints: asked.value("--keep-prints").map(PathBuf::from), given_prints: asked.value("--given-prints").map(PathBuf::from) };
+    let order = cases::Order { battery: asked.has("--battery"), bootloader: asked.bootloader()?, examine: asked.examination.get().copied(), again: asked.again(&build), build: &build, shelf: &shelf, wanted, share, skipped: asked.value("--skip").map(|s| s.split(',').filter(|s| !s.is_empty()).map(String::from).collect()).unwrap_or_default(), by_times: asked.value("--by-times").map(PathBuf::from), keep_times: asked.value("--keep-times").map(PathBuf::from), players, results: asked.results(), partners: &partners, quiet: asked.has("--json"), between: asked.value("--between").map(String::from), plant, fault: asked.value("--fault").map(Fault::read).transpose()?, keep_prints: asked.value("--keep-prints").map(PathBuf::from), given_prints: asked.value("--given-prints").map(PathBuf::from) };
     let (right, json) = cases::run(&order)?;
     Ok(Answer { right, text: String::new(), json })
 }

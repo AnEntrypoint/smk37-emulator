@@ -59,6 +59,9 @@ pub const ANALOG_PEDAL: u8 = 22;
 /// down (up reads lower), no pedal plugged in, a full battery.
 pub const PITCH_REST: u16 = 535;
 pub const MOD_REST: u16 = 629;
+pub const PITCH_TOP: u16 = 640;
+pub const PITCH_BOTTOM: u16 = 445;
+pub const MOD_TOP: u16 = 474;
 pub const PEDAL_REST: u16 = 985;
 pub const PEDAL_DOWN: u16 = 20;
 
