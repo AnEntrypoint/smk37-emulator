@@ -159,6 +159,8 @@ impl Sound {
         }
         found
     }
+    fn grows_at(&self, at: f32) -> bool { self.part(at, at + LEVEL_OVER_MS).loudness() - self.part(at - LEVEL_OVER_MS, at).loudness() > A_STRIKE_ADDS_DB }
+    pub fn louder_starts(&self) -> Vec<f32> { self.onsets().into_iter().filter(|at| self.grows_at(*at)).collect() }
     fn mark(&self, at_ms: f32) -> Vec<f32> {
         let blank = at_ms < 5.0;
         let then = if blank && self.rang_before() { bands(&self.1) } else { bands(&self.part((at_ms - 15.0).max(0.0), at_ms.max(1.0)).0) };
@@ -489,8 +491,7 @@ impl Around {
         zeros.iter().map(|z| (missed(*z), strays(*z))).min_by_key(|(missed, strays)| (*missed, strays.len())).map(|(_, strays)| strays).unwrap_or_default()
     }
     pub fn grows_louder_at(&self, at: f32) -> bool {
-        let middle = at + self.lead_ms;
-        self.whole.part(middle, middle + LEVEL_OVER_MS).loudness() - self.whole.part(middle - LEVEL_OVER_MS, middle).loudness() > A_STRIKE_ADDS_DB
+        self.whole.grows_at(at + self.lead_ms)
     }
     pub fn is_rounds_of(&self, count: usize, gap: f32) -> bool { self.running && (count as f32 * gap - self.length_ms).abs() <= ROUND_IS_WHOLE_MS }
     pub fn reach(&self, by_rounds: bool) -> Reach {
@@ -701,6 +702,37 @@ mod tests {
         assert!(note(0.8).strikes().len() > note(0.8).notes().len());
         assert_eq!(note(0.8).inside(&note(0.8).notes()).len(), 4);
         assert_eq!(note(2.5).inside(&note(2.5).notes()).len(), 8);
+    }
+
+    #[test]
+    fn only_a_start_that_gets_louder_is_a_louder_start() {
+        let mut s = blank(1500.0);
+        add(&mut s, 200.0, &bass(262.0, 300.0));
+        let mut second = bass(1400.0, 300.0);
+        for v in &mut second.0 { *v *= 0.8; }
+        add(&mut s, 498.0, &second);
+        add(&mut s, 1000.0, &bass(262.0, 300.0));
+        let found = s.louder_starts();
+        assert!(found.len() == 2 && (found[0] - 200.0).abs() < 12.0 && (found[1] - 1000.0).abs() < 12.0, "{found:?} of {:?}", s.onsets());
+        for (by, grows) in [(1.8, false), (2.2, true), (-6.0, false)] {
+            let step = tone(262.0, 400.0, move |ms| if ms < 200.0 { -30.0 } else { -30.0 + by });
+            assert_eq!(step.grows_at(200.0), grows, "{by}");
+        }
+        let short = |ms: f32| tone(262.0, 400.0, move |at| if at < 200.0 || at > 200.0 + ms { -30.0 } else { -22.0 });
+        assert!(!short(2.0).grows_at(200.0) && short(12.0).grows_at(200.0));
+    }
+
+    #[test]
+    fn shapes_are_the_same_wherever_in_a_step_they_begin() {
+        let gated = tone(262.0, 2000.0, |ms| if ms % 500.0 < 200.0 { -40.0 } else { -20.0 });
+        let later = |ms: f32| { let mut s = gated.clone(); s.0.rotate_left((ms * RATE / 1000.0) as usize); s };
+        for ms in [0.0, 5.0, 10.0, 15.0, 20.0, 260.0] { let apart = gated.course_apart(&later(ms)); assert!(apart < 0.3, "{ms}: {apart}"); }
+        let steady = tone(262.0, 2000.0, |_| -20.0);
+        for (deep, mean) in [(3.0, 1.5), (5.0, 2.5)] {
+            let half = tone(262.0, 2000.0, move |ms| if ms < 1000.0 { -20.0 } else { -20.0 - deep });
+            let apart = steady.course_apart(&half);
+            assert!((apart - mean).abs() < 0.08, "{deep}: {apart}");
+        }
     }
 
     #[test]

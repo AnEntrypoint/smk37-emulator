@@ -382,8 +382,7 @@ impl<'a> Player<'a> {
         if self.fault.is_none() {
             let number = self.recordings.get(name).map_or(0, Vec::len);
             self.prints.push(json!({"recording": name, "number": number, "print": crate::prints::print(&Sound::stereo(heard), &self.sides[name])}));
-            let around = Sound::stereo(heard);
-            let starts: Vec<f32> = around.onsets().into_iter().filter(|at| around.part(*at, at + 40.0).loudness() - around.part(at - 40.0, *at).loudness() > 2.0).collect();
+            let starts = Sound::stereo(heard).louder_starts();
             let began = self.began[name];
             self.flaws.extend(flaws::found_in(heard, &starts).into_iter().map(|f| json!({"kind": f.kind, "recording": name, "began_ms": began, "at_ms": f.at_ms, "what": f.text})));
         }
@@ -665,7 +664,7 @@ impl<'a> Player<'a> {
                     self.calm_since = self.now();
                     self.pass(200);
                 }
-                "turn" => { let clicks = number(&w[2]) as i32; let over = w.get(4).map_or(CLICK_USUALLY_MS * clicks.unsigned_abs() as u64, |ms| number(ms) as u64); self.turn(dial_index(&w[1]), clicks, over); }
+                "turn" => { let (clicks, over) = turn_shape(&w); self.turn(dial_index(&w[1]), clicks, over); }
                 "dial" => self.dial(&line, dial_index(&w[1]), &w[2]),
                 "fader" if self.lets_through(&w[1], true).is_none() => self.pass(200),
                 "fader" => {
@@ -779,6 +778,11 @@ fn tap_shape(w: &[String]) -> (u64, f32) {
     (hold, strength)
 }
 
+fn turn_shape(w: &[String]) -> (i32, u64) {
+    let clicks = number(&w[2]) as i32;
+    (clicks, w.get(4).map_or(CLICK_USUALLY_MS * clicks.unsigned_abs() as u64, |ms| number(ms) as u64))
+}
+
 pub struct Shelf { cases: Vec<Case>, must: Vec<String> }
 
 fn case_of(b: &[String], given: &HashMap<String, Vec<String>>) -> Result<Case, String> {
@@ -826,6 +830,20 @@ mod tests {
         let told = other_prints(&given, &[("a[S] x 0".into(), print(-20.0)), ("b[S] x 0".into(), print(-26.0)), ("c[S] x 0".into(), print(-9.0))]);
         assert_eq!(told.len(), 1);
         assert!(told[0].starts_with("b[S] x 0: level -20.00 to -26.00 dB"), "{told:?}");
+    }
+
+    #[test]
+    fn a_turn_takes_the_time_it_names_or_its_usual_one() {
+        assert_eq!(turn_shape(&words("turn K4 -20 over 200")), (-20, 200));
+        assert_eq!(turn_shape(&words("turn K4 -3")), (-3, 90));
+        assert_eq!(turn_shape(&words("turn K4 1")), (1, 30));
+    }
+
+    #[test]
+    fn a_fault_one_case_catches_is_no_longer_open() {
+        let fault = |name: &str, kind: &str| json!({"fault": name, "by": if kind.is_empty() { json!([]) } else { json!([{"kind": kind, "line": "x"}]) }});
+        let all = [fault("exchange U1 U2", ""), fault("exchange U2 U1", "heard"), fault("exchange U3 U4", ""), fault("still K4", "shown"), fault("still K5", ""), fault("still K5", "sent")];
+        assert_eq!(caught_by_no_case(all.iter()), ["exchange U3 U4", "still K4"]);
     }
 
     #[test]
@@ -1103,6 +1121,8 @@ pub fn run(order: &Order) -> Result<(bool, Value), String> {
     let planted: Vec<String> = outcomes.iter().filter(|o| o.problems.is_empty()).flat_map(|o| &o.faults).map(how_it_ended).collect();
     let ended = |how: &str| planted.iter().filter(|p| p.split(',').next() == Some(how)).count();
     if !order.quiet && !planted.is_empty() { println!("{} planted faults: {}", planted.len(), KINDS_OF_CHECKS.iter().cloned().chain(["missed", "stopped"]).map(|how| format!("{how} {}", ended(how))).collect::<Vec<_>>().join(", ")); }
+    let never = caught_by_no_case(outcomes.iter().filter(|o| o.problems.is_empty()).flat_map(|o| &o.faults));
+    if !order.quiet && !planted.is_empty() { println!("caught by no case of this run: {}", if never.is_empty() { "none".into() } else { never.join(", ") }); }
     let all = outcomes.iter().map(|o| json!({
         "case": o.name, "setup": o.setup, "right": o.problems.is_empty() && o.not_known.is_empty() && o.left_out.is_none(), "left_out": o.left_out, "seconds": o.seconds,
         "wrong": o.problems.iter().map(|p| json!({"at_ms": p.at, "what": p.text})).collect::<Vec<_>>(),
@@ -1113,7 +1133,7 @@ pub fn run(order: &Order) -> Result<(bool, Value), String> {
     let trouble = order.shelf.trouble_with_ready().filter(|_| only_ready);
     if let Some(why) = trouble.as_ref().filter(|_| !order.quiet) { println!("{why}"); }
     let nothing_played = outcomes.len() == left_out;
-    Ok((if only_ready { broken == 0 && trouble.is_none() } else { wrong == 0 && not_known == 0 && !nothing_played }, json!({"trouble": trouble, "build": order.build.name, "played": outcomes.len(), "wrong": wrong, "not_known": not_known, "lines_not_known": doubtful, "must_but_wrong": broken, "other_than_given": other_than_given, "cases": all})))
+    Ok((if only_ready { broken == 0 && trouble.is_none() } else { wrong == 0 && not_known == 0 && !nothing_played }, json!({"trouble": trouble, "build": order.build.name, "played": outcomes.len(), "wrong": wrong, "not_known": not_known, "lines_not_known": doubtful, "must_but_wrong": broken, "other_than_given": other_than_given, "caught_by_no_case": never, "cases": all})))
 }
 
 fn prints_of(outcomes: &[Outcome]) -> Vec<(String, Value)> {
@@ -1123,6 +1143,17 @@ fn prints_of(outcomes: &[Outcome]) -> Vec<(String, Value)> {
 fn other_prints(given: &str, now: &[(String, Value)]) -> Vec<String> {
     let given: HashMap<&str, Value> = given.lines().filter_map(|l| l.split_once('\t')).filter_map(|(place, print)| Some((place, serde_json::from_str(print).ok()?))).collect();
     now.iter().filter_map(|(place, print)| { let told = crate::prints::changed(given.get(place.as_str())?, print); (!told.is_empty()).then(|| format!("{place}: {}", told.join(", "))) }).collect()
+}
+
+fn caught_by_no_case<'a>(faults: impl Iterator<Item = &'a Value>) -> Vec<String> {
+    let mut caught: std::collections::BTreeMap<String, bool> = Default::default();
+    for fault in faults {
+        let mut words: Vec<&str> = fault["fault"].as_str().unwrap_or("").split(' ').collect();
+        if words[0] == "exchange" { words[1..].sort(); }
+        let counts = matches!(how_it_ended(fault).split(',').next(), Some("heard" | "sent" | "lit" | "stored"));
+        *caught.entry(words.join(" ")).or_default() |= counts;
+    }
+    caught.into_iter().filter(|(_, caught)| !caught).map(|(fault, _)| fault).collect()
 }
 
 fn how_it_ended(fault: &Value) -> String {
