@@ -14,7 +14,7 @@ on:
   push:
     branches: [main, 'trial-random*']
     paths: ['crates/smk37-live/src/random.rs', 'crates/smk37-live/src/truths.rs', 'crates/smk37-live/src/hands.*', 'crates/smk37-live/src/shrink.rs', 'crates/smk37-live/src/written.rs', '.github/workflows/random.yml']
-concurrency: {group: 'random-${{ github.ref }}-${{ github.event_name }}', cancel-in-progress: true}
+concurrency: {group: 'random-${{ github.ref }}-${{ github.event_name }}-${{ inputs.prove }}', cancel-in-progress: true}
 permissions: {contents: read, actions: read}
 env: {GH_TOKEN: '${{ github.token }}', SMK420: AnEntrypoint/smk37-instrument}
 jobs:
