@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
     paths: ['crates/smk37-live/src/cases.rs', 'crates/smk37-live/src/judge.rs', 'crates/smk37-live/src/faults.rs', 'crates/smk37-live/src/hear.rs', '.github/workflows/changed.yml']
-concurrency: {group: changed, cancel-in-progress: true}
+concurrency: {group: changed, cancel-in-progress: false}
 permissions: {contents: read}
 jobs:
   lines:

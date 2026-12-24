@@ -21,7 +21,7 @@ on:
       - 'crates/smk37-live/src/crew.rs'
       - 'probes/timed.*'
       - '.github/workflows/verbs.yml'
-concurrency: {group: "verbs${{ inputs.only_ours && '-ours' || '' }}${{ inputs.firmware }}", cancel-in-progress: true}
+concurrency: {group: "verbs${{ inputs.only_ours && '-ours' || '' }}${{ inputs.firmware }}", cancel-in-progress: false}
 defaults: {run: {shell: bash}}
 permissions: {contents: read}
 env:

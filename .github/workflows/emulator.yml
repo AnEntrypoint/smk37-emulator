@@ -4,7 +4,7 @@ on:
     branches: [main]
     paths: ['crates/fm1-isa/**', 'crates/fm1-core/**', 'crates/fm1-soc/**', 'Cargo.*', '.github/workflows/emulator.yml']
   workflow_dispatch:
-concurrency: {group: emulator, cancel-in-progress: true}
+concurrency: {group: emulator, cancel-in-progress: false}
 permissions: {contents: read}
 env:
   CARGO_TERM_COLOR: never

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       seconds: {default: '60'}
-concurrency: {group: 'together-${{ github.repository }}', cancel-in-progress: true}
+concurrency: {group: 'together-${{ github.repository }}', cancel-in-progress: false}
 permissions: {contents: read, actions: read}
 jobs:
   aloop:

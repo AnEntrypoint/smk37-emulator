@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths: ['crates/fm1-core/src/timing.rs', 'crates/smk37-live/examples/meters.rs', '.github/workflows/load.yml']
-concurrency: {group: load, cancel-in-progress: true}
+concurrency: {group: load, cancel-in-progress: false}
 permissions: {contents: read}
 jobs:
   compare:

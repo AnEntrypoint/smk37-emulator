@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths: ['crates/fm1-soc/src/check/**', 'crates/fm1-soc/src/faults.rs', 'crates/fm1-core/src/shadow.rs', 'crates/smk37-live/src/examine.rs', '.github/workflows/checks.yml']
-concurrency: {group: checks, cancel-in-progress: true}
+concurrency: {group: checks, cancel-in-progress: false}
 permissions: {contents: read}
 jobs:
   released-firmware:
