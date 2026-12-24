@@ -416,6 +416,7 @@ impl<'a> Player<'a> {
             self.calm_since = self.moved;
             self.pass((over / clicks.unsigned_abs() as u64).max(8));
         }
+        while (0..KNOBS).any(|enc| self.k.m.soc.periph.knob_turns(enc)) { self.pass(1); self.moved = self.now(); self.calm_since = self.moved; }
     }
     fn dial(&mut self, line: &str, knob: usize, target: &str) {
         let name = dial_name_of(knob);
@@ -1171,6 +1172,8 @@ fn played_from_a_start<'a>(started: &mut Started<'a>, case: &Case, setup: &str, 
 fn judged(mut p: Player, why: Option<Box<dyn std::any::Any + Send>>, order: &Order, label: &str) -> End {
     if let Some(NotHere(why)) = why.as_ref().and_then(|w| w.downcast_ref::<NotHere>()) { return End { left_out: Some(why.clone()), ..Default::default() }; }
     if let Some(why) = why.filter(|why| !why.is::<Caught>()) { let at = p.now(); p.problems.insert(0, Problem { at, text: format!("stopped: {}", crate::reason(why)) }); }
+    let broken_limits: Vec<Problem> = p.k.m.soc.limits.breaches.iter().map(|b| Problem { at: p.k.in_microseconds(b.at_cycle) / 1000, text: format!("core {} writes to {:#010x}, inside write limit {} that the firmware set for it", b.core, b.addr, b.window) }).collect();
+    p.problems.extend(broken_limits);
     p.problems.sort_by_key(|x| x.at);
     let seen = evidence(&p, &order.results, label);
     End { left_out: None, problems: p.problems, not_known: p.not_known, seen, strikes: p.strikes, faults: p.faults, flaws: p.flaws, prints: p.prints }

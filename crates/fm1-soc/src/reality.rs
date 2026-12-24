@@ -7,17 +7,19 @@ pub struct Reality {
     pub fader_ends: (u16, u16),
     pub pad_leak: u16,
     pub pad_rest: u16,
+    pub limited_write_lands: bool,
+    pub limits_interrupt_core_0: bool,
 }
 
 impl Default for Reality {
     fn default() -> Self {
-        Reality { bounce_us: 0, release_travel_us: 0, diodes: true, noise: 0, fader_ends: (0, 1023), pad_leak: 0, pad_rest: 0 }
+        Reality { bounce_us: 0, release_travel_us: 0, diodes: true, noise: 0, fader_ends: (0, 1023), pad_leak: 0, pad_rest: 0, limited_write_lands: false, limits_interrupt_core_0: false }
     }
 }
 
 impl Reality {
     pub fn worn() -> Self {
-        Reality { bounce_us: 900, release_travel_us: 6000, diodes: true, noise: 3, fader_ends: (7, 1014), pad_leak: 12, pad_rest: 30 }
+        Reality { bounce_us: 900, release_travel_us: 6000, diodes: true, noise: 3, fader_ends: (7, 1014), pad_leak: 12, pad_rest: 30, limited_write_lands: false, limits_interrupt_core_0: false }
     }
 
     pub fn noisy(&self, level: u16, now: u64, input: u64) -> u16 {

@@ -1046,6 +1046,7 @@ fn run_cpu1_in(c1: &mut Cpu, soc: &mut Soc, cycles: u64, probe: (u32, [u32; 16],
             if c1.irq_ready(prio) {
                 let handler = soc.read32(VEC_BASE + 4 * irq as u32);
                 c1.interrupt(handler, prio);
+                if irq == 1 { soc.periph.exc_pending_on_core_1 = false; }
             }
         }
         // Probing with nothing pending for core 1, the calls below (a block each) run back to

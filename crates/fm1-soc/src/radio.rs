@@ -155,16 +155,16 @@ struct Block<'a> { soc: &'a mut Soc, base: u32, at: u32 }
 
 impl Block<'_> {
     fn get(&mut self, field: u32) -> u16 { self.soc.read16(self.at + field) }
-    fn set(&mut self, field: u32, value: u16) { self.soc.write16(self.at + field, value) }
+    fn set(&mut self, field: u32, value: u16) { let at = self.at + field; self.soc.not_by_a_core(|s| s.write16(at, value)) }
     fn byte(&mut self, field: u32) -> u8 { self.soc.read8(self.at + field) }
-    fn set_byte(&mut self, field: u32, value: u8) { self.soc.write8(self.at + field, value) }
+    fn set_byte(&mut self, field: u32, value: u8) { let at = self.at + field; self.soc.not_by_a_core(|s| s.write8(at, value)) }
     fn transmit_payload(&mut self, buffer: u32, length: usize) -> Vec<u8> {
         let from = self.base + self.get(FIELD_TRANSMIT_POINTER + 2 * buffer) as u32;
         (0..length as u32).map(|i| self.soc.read8(from + i)).collect()
     }
     fn store_received(&mut self, buffer: u32, headers: [u16; 2], payload: &[u8], status: u16) {
         let to = self.base + self.get(FIELD_RECEIVE_POINTER + 2 * buffer) as u32;
-        for (i, &b) in payload.iter().enumerate() { self.soc.write8(to + i as u32, b); }
+        for (i, &b) in payload.iter().enumerate() { self.soc.not_by_a_core(|s| s.write8(to + i as u32, b)); }
         self.set(FIELD_RECEIVED_HEADERS + 2 * buffer, headers[0]);
         self.set(FIELD_RECEIVED_HEADERS + 4 + 2 * buffer, headers[1]);
         self.set(FIELD_RECEIVE_STATUS + 2 * buffer, status);

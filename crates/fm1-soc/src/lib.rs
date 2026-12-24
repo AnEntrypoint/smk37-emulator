@@ -33,6 +33,7 @@ pub mod hwsrc;
 mod hwsrc_kernel;
 pub mod fwsc;
 mod lcd;
+pub mod limits;
 pub mod machine;
 pub mod p33;
 pub mod periph;
@@ -73,6 +74,11 @@ pub struct UnknownAccess {
     pub value: u32,
 }
 
+const CIPHER_CONTROL: u32 = 0x13000;
+const CIPHER_KEY: u32 = 0x13004;
+const CIPHER_ADDRESS: u32 = 0x13008;
+const CIPHER_DECIPHERS_SPI0: u32 = 0x3;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Region {
     Xip,
@@ -83,6 +89,7 @@ enum Region {
     Clk,
     Timer,
     Spi0,
+    CipherOfSpi0,
     Spi1,
     Usb,
     Uart1,
@@ -183,6 +190,7 @@ const fn sfr_region(a: u32) -> Region {
         0x10000..=0x1001f | 0x100c0..=0x100c7 => Region::Clk,
         0x10400..=0x1091f => Region::Timer,
         0x11c00..=0x11c1f => Region::Spi0,
+        0x13000..=0x1300f => Region::CipherOfSpi0,
         0x11d00..=0x11d1f => Region::Spi1,
         0x11e00..=0x11e1f => Region::Spi2,
         0x11800..=0x1183f => Region::Usb,
@@ -286,6 +294,7 @@ pub struct Soc {
     /// bit 18, as the SDK's `debug_msg_clear()` does (pi32v2-isa hw/fm1-2026-11-15-excprobe, groups 6 and 8 to 11: a fresh address, rewritten limits,
     /// windows opened and narrowed again, DBG_CON bit 17 alone: all quiet).
     pub pc_guard_spent: bool,
+    pub limits: limits::WriteLimits,
     /// EMU_MSG's causes (0x1EEF0D4, write 1 to clear): bit 0 a misaligned access (`strict_align`),
     /// bit 1 an illegal instruction (`Bus::illegal`)
     pub emu_cause: u32,
@@ -544,6 +553,7 @@ impl Soc {
             dbg_cause: 0,
             pc_guard_dirty: false,
             pc_guard_spent: false,
+            limits: Default::default(),
             emu_cause: 0,
             lcd_timed: false,
             strict_align: false,
@@ -682,11 +692,12 @@ impl Soc {
         (self.core1_charging, self.core1_ticks, self.core1_debt) = (false, 0, 0);
         self.sfr_lo.clone_from(&boot.sfr_lo);
         self.sfr = boot.sfr.clone();
+        self.renew_write_limits();
         self.sfr_set(CHIP_RST_SRC, if asked_through_pwr_con { cause as u32 } else { 0 });
         (self.sfc_con, self.sfc_unenc, self.bt_window) = (boot.sfc.0, boot.sfc.1, boot.bt_window);
         if let Some((at, bytes)) = boot.info.clone() {
             for (i, b) in bytes.into_iter().enumerate() {
-                self.write8(at + i as u32, b);
+                self.not_by_a_core(|s| s.write8(at + i as u32, b));
             }
         }
         self.sfc_reread();
@@ -697,10 +708,15 @@ impl Soc {
 
     fn flash_transfer(&mut self) {
         let Some(due) = self.flash.transfer_due.take() else { return };
+        let mut cipher = (self.sfr_get(CIPHER_CONTROL) & CIPHER_DECIPHERS_SPI0 == CIPHER_DECIPHERS_SPI0).then(|| self.sfr_get(CIPHER_KEY) as u16 ^ (self.sfr_get(CIPHER_ADDRESS) >> 2) as u16);
         for at in due.at..due.at.saturating_add(due.bytes) {
             if due.receives {
-                let byte = self.flash.transfer(0xff);
-                self.write8(at, byte);
+                let mut byte = self.flash.transfer(0xff);
+                if let Some(state) = &mut cipher {
+                    byte ^= *state as u8;
+                    *state = (*state << 1) ^ if *state & 0x8000 != 0 { 0x1021 } else { 0 };
+                }
+                self.not_by_a_core(|s| s.write8(at, byte));
             } else {
                 let byte = self.read8(at);
                 self.flash.transfer(byte);
@@ -750,7 +766,7 @@ impl Soc {
             Region::Usb => self.usb.pure(addr),
             Region::Irqc | Region::Iomap | Region::Clk | Region::Ana | Region::Dbg | Region::Guard => true,
             Region::Bt => !self.radio.on,
-            Region::Spi2 | Region::Crc | Region::P33 | Region::Alnk | Region::Uart1 | Region::Sfcenc => true,
+            Region::Spi2 | Region::Crc | Region::P33 | Region::Alnk | Region::Uart1 | Region::Sfcenc | Region::CipherOfSpi0 => true,
             // the tick counter's word counts the clock
             Region::Irqc2 => addr != 0x1eef0f0,
             // the timers' control and period words; the counters count the clock, and other
@@ -830,7 +846,7 @@ impl Soc {
             self.reset_req.get_or_insert(p33::P33::RST_WDT);
         }
         if let Some((at, b)) = due.uart_rx {
-            self.write8(at, b);
+            self.not_by_a_core(|s| s.write8(at, b));
         }
         if due.usb_frame {
             let pullup = self.sfr_get(usb::USB_IO_CON0) & 0x40 != 0;
@@ -885,6 +901,7 @@ impl Soc {
     pub fn make_real(&mut self, reality: reality::Reality, flash_times: Option<spiflash::FlashTimes>) {
         let hz = self.periph.hz;
         self.periph.smk.set_reality(reality, hz);
+        (self.limits.lands, self.limits.interrupts_core_0) = (reality.limited_write_lands, reality.limits_interrupt_core_0);
         (self.flash.hz, self.flash.times) = (hz, flash_times);
     }
 
@@ -1036,9 +1053,11 @@ impl Soc {
     /// has it enabled (as Felucca's, Dinghy's and fm1-dock's fm1_irq.h do). Not enabled, it is
     /// dropped (the cause stays in DBG_MSG / EMU_MSG): pending for good, it would keep the run
     /// from skipping a loop or an idle stretch ever again.
-    fn raise_exception(&mut self) {
-        if self.periph.irq_enabled(0, 1) {
-            self.periph.exc_pending = true;
+    fn raise_exception(&mut self) { self.raise_exception_on(0) }
+
+    fn raise_exception_on(&mut self, core: u32) {
+        if self.periph.irq_enabled(core, 1) {
+            if core == 0 { self.periph.exc_pending = true; } else { self.periph.exc_pending_on_core_1 = true; }
             self.periph.next_due = 0;
         }
     }
@@ -1396,6 +1415,7 @@ impl Bus for Soc {
 
     #[inline(always)]
     fn write8(&mut self, addr: u32, value: u8) {
+        if self.limits.armed && self.is_kept_out(addr, 1) { return; }
         let o = addr.wrapping_sub(RAM_BASE);
         if (o as usize) < self.ram.len() {
             self.ram.write8(o, value);
@@ -1406,6 +1426,7 @@ impl Bus for Soc {
 
     #[inline(always)]
     fn write16(&mut self, addr: u32, value: u16) {
+        if self.limits.armed && self.is_kept_out(addr, 2) { return; }
         if addr & 1 != 0 && self.strict_align && (addr.wrapping_sub(RAM_BASE) as usize) < self.ram.len() {
             self.misaligned(addr, 2);
         }
@@ -1420,6 +1441,7 @@ impl Bus for Soc {
 
     #[inline(always)]
     fn write32(&mut self, addr: u32, value: u32) {
+        if self.limits.armed && self.is_kept_out(addr, 4) { return; }
         let o = addr.wrapping_sub(RAM_BASE) as usize;
         if addr & 3 != 0 && self.strict_align && (o & !3) as u64 + 4 <= self.ram.len() as u64 {
             // the whole word at the aligned-down address, as an FM-1 stores it (pi32v2-isa hw/fm1-2026-11-15-excprobe, group 1;
@@ -1531,6 +1553,7 @@ impl Soc {
             // goes to the console (the emulator's own channel) and is not read back
             Region::Dbg => if addr == 0x1eee244 { self.dbg_cause } else { self.sfr_get(addr) },
             Region::Guard => self.sfr_get(addr),
+            Region::CipherOfSpi0 => self.sfr_get(addr),
             Region::Crc => if addr == 0x13504 { self.crc as u32 } else { 0 },
             // JL_RAND (0x13B00 R64L, 0x13B04 R64H): a new number at every read, from a fixed
             // seed so runs repeat. Read as 0 it hung the stock firmware ~8 s after boot: a
@@ -1633,6 +1656,7 @@ impl Soc {
                     self.sfr_set(addr, value);
                 }
             }
+            Region::CipherOfSpi0 => self.sfr_set(addr, value),
             Region::Spi0 => {
                 self.flash.now = self.periph.cycles;
                 self.flash.write(addr, value);
@@ -1735,6 +1759,7 @@ impl Soc {
                     self.periph.next_due = 0;
                 }
                 self.sfr_set(addr, value);
+                if limits::sets_them(addr) { self.renew_write_limits(); }
             }
             Region::Sfcenc => {
                 match addr {
@@ -1921,6 +1946,7 @@ mod tests {
             0x10000..=0x1001f | 0x100c0..=0x100c7 => Region::Clk,
             0x10400..=0x1091f => Region::Timer,
             0x11c00..=0x11c1f => Region::Spi0,
+            0x13000..=0x1300f => Region::CipherOfSpi0,
             0x11d00..=0x11d1f => Region::Spi1,
             0x11e00..=0x11e1f => Region::Spi2,
             0x11800..=0x1183f => Region::Usb,
@@ -2311,7 +2337,7 @@ impl hwdsp::Mem for Soc {
         self.read32(a)
     }
     fn wr(&mut self, a: u32, v: u32) {
-        self.write32(a, v)
+        self.not_by_a_core(|s| s.write32(a, v))
     }
 }
 
@@ -2320,6 +2346,6 @@ impl usb::Dma for Soc {
         self.read8(addr)
     }
     fn dma_write8(&mut self, addr: u32, v: u8) {
-        self.write8(addr, v)
+        self.not_by_a_core(|s| s.write8(addr, v))
     }
 }

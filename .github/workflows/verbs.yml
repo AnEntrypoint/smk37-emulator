@@ -7,6 +7,8 @@ on:
       firmware: {default: '', description: 'run of SMK-420 with the build to take; empty takes the newest'}
       sum: {default: '', description: 'SHA-256 that the package of that run must have'}
       ways: {default: '["", "--erase-ms 300"]'}
+  schedule:
+    - cron: '41 20 * * *'
   push:
     branches: [main]
     paths:
@@ -53,7 +55,7 @@ jobs:
           path: target/release/smk37
   flash:
     needs: build
-    if: ${{ !inputs.only_ours }}
+    if: ${{ !inputs.only_ours && github.event_name != 'push' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
@@ -87,6 +89,7 @@ jobs:
   ours:
     name: our build, there and back (${{ matrix.way || 'quick flash' }})
     needs: build
+    if: ${{ github.event_name != 'push' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     permissions: {contents: read, actions: read}

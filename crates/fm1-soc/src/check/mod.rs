@@ -413,6 +413,7 @@ impl Checker {
                 let handler = fm1_core::Bus::read32(soc, VEC_BASE + 4 * source as u32);
                 let back = c1.pc;
                 c1.interrupt(handler, level);
+                if source == 1 { soc.periph.exc_pending_on_core_1 = false; }
                 self.interrupted(1, c1, soc, back, source, level);
             }
             soc.core1_charging = true;

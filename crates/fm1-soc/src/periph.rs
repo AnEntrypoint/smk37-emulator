@@ -240,6 +240,7 @@ pub struct Periph {
     /// The CPU exception (interrupt 1) is pending: a guard tripped (`Soc::guard_trip`); taken
     /// once (the runner clears it as it enters the handler)
     pub exc_pending: bool,
+    pub exc_pending_on_core_1: bool,
     /// Enable/priority words at 0x1EEF100 (one nibble per source).
     pub icfg: [u32; 32],
     /// cpu1's enable/priority words at 0x1EEF300.
@@ -427,6 +428,7 @@ impl Default for Periph {
             adc_value,
             ilat: 0,
             exc_pending: false,
+            exc_pending_on_core_1: false,
             icfg: [0; 32],
             icfg1: [0; 32],
             tick_ctl: 0,
@@ -578,6 +580,8 @@ impl Periph {
     fn half_period(&self) -> u64 {
         (self.alnk_len.max(2) as u64 / 2 * FRAME_T4 * self.hz / T4_HZ).max(1)
     }
+
+    pub fn knob_turns(&self, enc: usize) -> bool { self.enc_pending[enc] != 0 }
 
     fn enc_step(&self) -> u64 {
         // contacts move one quadrature state every 2 ms (SMK-37: 4 ms, the port's decoder takes a
@@ -937,7 +941,7 @@ impl Periph {
     /// Any interrupt source pending at all (before enables and priorities).
     #[inline(always)]
     pub fn any_pending(&self) -> bool {
-        self.t5_pending || self.alnk_pend & 0xf0 != 0 || self.ilat != 0 || self.tick_pending || self.spi1_pending || self.exc_pending
+        self.t5_pending || self.alnk_pend & 0xf0 != 0 || self.ilat != 0 || self.tick_pending || self.spi1_pending || self.exc_pending || self.exc_pending_on_core_1
             || self.tmr.iter().any(|t| t.pending) || self.adc_irq || self.spi2_pending || self.uart_irq
             || self.usb_sof_irq || self.usb_ctrl_irq || self.radio_irqs.0 || self.radio_irqs.1
     }
@@ -1006,7 +1010,7 @@ impl Periph {
                 }
             }
         };
-        if self.exc_pending && core == 0 {
+        if core == 0 && self.exc_pending || core == 1 && self.exc_pending_on_core_1 {
             consider(1); // the CPU exception (a guard: `Soc::guard_trip`)
         }
         if self.t5_pending {

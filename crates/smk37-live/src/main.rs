@@ -74,6 +74,9 @@ firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; with
   --turn n             core 1 gets its share after every n instructions of core 0: 1024, with --check 32; 1 is the finest
   --faults seed        power cuts, radio loss, bounce, noise, slow and failing flash in the first --seconds n, 60
 
+  --limited-write-lands       a write inside a write limit is told and carried out; without it, told and stopped
+  --limits-interrupt-core-0   core 0 takes the exception also where core 1 broke its limit; which of them holds on the chip is not known
+
   --battery            no USB cable; the steps cable 1 and cable 0 plug and pull it;
                        cable silent pulls it and the USB controller falls silent too
   --bootloader file    start through this bootloader, as the chip does after power and after every reset: a plain .boot file,
@@ -86,7 +89,7 @@ const TAKES_A_VALUE: [&str; 41] = ["--skip", "--by-times", "--keep-times", "--ke
 const FAULTS_WITHIN_SECONDS: u64 = 60;
 const MISSES_TOLD: usize = 10;
 const USB_RATE: u32 = 48_000;
-const SWITCHES: [&str; 8] = ["--battery", "--check", "--go-on", "--usb-audio", "--silent", "--json", "--strict", "--worn"];
+const SWITCHES: [&str; 10] = ["--limited-write-lands", "--limits-interrupt-core-0", "--battery", "--check", "--go-on", "--usb-audio", "--silent", "--json", "--strict", "--worn"];
 const SECTOR_ERASES_A_BLOCK_TAKES: u64 = 5;
 const PLACES_OF_THE_CASES: [&str; 2] = ["instrument/cases", "/data/workspace/smk37-instrument/instrument/cases"];
 
@@ -125,7 +128,7 @@ impl Asked {
     fn setup(&self, radio: bool) -> Result<Setup, String> {
         let worn = self.has("--worn");
         let slow = self.number::<u32>("--erase-ms")?.map(|ms| FlashTimes { sector_us: ms as u64 * 1000, block_us: ms as u64 * SECTOR_ERASES_A_BLOCK_TAKES * 1000, ..FlashTimes::TYPICAL });
-        Ok(Setup { strict: self.has("--strict"), reality: if worn { Reality::worn() } else { Reality::default() }, flash_times: slow.or(worn.then_some(FlashTimes::TYPICAL)), radio, battery: self.has("--battery"), examine: self.examination.get().copied(), chip: None, bootloader: self.bootloader()?, turn: self.number("--turn")?.filter(|_| !self.has("--check")) })
+        Ok(Setup { strict: self.has("--strict"), reality: Reality { limited_write_lands: self.has("--limited-write-lands"), limits_interrupt_core_0: self.has("--limits-interrupt-core-0"), ..if worn { Reality::worn() } else { Reality::default() } }, flash_times: slow.or(worn.then_some(FlashTimes::TYPICAL)), radio, battery: self.has("--battery"), examine: self.examination.get().copied(), chip: None, bootloader: self.bootloader()?, turn: self.number("--turn")?.filter(|_| !self.has("--check")) })
     }
     fn keyboard(&self, build: &Build, radio: bool) -> Result<Keyboard, String> { self.keyboard_as(build, self.setup(radio)?) }
     fn keyboard_as(&self, build: &Build, setup: Setup) -> Result<Keyboard, String> {
@@ -138,7 +141,7 @@ impl Asked {
         k.m.soc.radio.central.loss = self.number("--loss")?.unwrap_or(0.0);
         Ok(k)
     }
-    fn again(&self, build: &Build) -> String { format!("smk37 {}{}", build.asked_as, self.options.iter().filter(|o| matches!(o.0.as_str(), "--bootloader" | "--strict" | "--worn" | "--loss" | "--flash" | "--modules" | "--erase-ms" | "--battery" | "--check" | "--from" | "--turn" | "--uneven" | "--faults") || (o.0 == "--seconds" && self.has("--faults"))).map(|o| format!(" {} {}", o.0, o.1)).collect::<String>().trim_end()) }
+    fn again(&self, build: &Build) -> String { format!("smk37 {}{}", build.asked_as, self.options.iter().filter(|o| matches!(o.0.as_str(), "--bootloader" | "--strict" | "--limited-write-lands" | "--limits-interrupt-core-0" | "--worn" | "--loss" | "--flash" | "--modules" | "--erase-ms" | "--battery" | "--check" | "--from" | "--turn" | "--uneven" | "--faults") || (o.0 == "--seconds" && self.has("--faults"))).map(|o| format!(" {} {}", o.0, o.1)).collect::<String>().trim_end()) }
     fn repeated(&self, firmware: Option<&str>) -> String {
         let options = self.options.iter().filter(|o| o.0 != "--json").flat_map(|(name, value)| [name.as_str(), value.as_str()]).filter(|w| !w.is_empty());
         let words = ["smk37"].into_iter().chain(firmware).chain([self.verb.as_str()]).chain(self.rest.iter().map(String::as_str)).chain(options);

@@ -16,6 +16,7 @@ pub struct Ram {
 
 const CODE: u8 = 1;
 const PLAYED: u8 = 2;
+const LIMITED: u8 = 4;
 
 impl Ram {
     pub fn new(size: usize) -> Self {
@@ -51,6 +52,11 @@ impl Ram {
         for w in (lo.saturating_sub(3) as usize >> 2)..=last.min(self.code.len() - 1) {
             self.code[w] |= CODE;
         }
+    }
+
+    pub(crate) fn limit(&mut self, first: u32, last: u32) {
+        let words = (first.saturating_sub(3) as usize >> 2)..=(last as usize >> 2).min(self.code.len() - 1);
+        for word in &mut self.code[words] { *word |= LIMITED; }
     }
 
     pub(crate) fn hear_writes(&mut self, from: u32, bytes: u32) {

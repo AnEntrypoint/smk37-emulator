@@ -37,7 +37,7 @@ jobs:
       - id: which
         env: {ASKED: '${{ inputs.firmware }}'}
         run: |
-          run=${ASKED:-$(gh run list --repo "$SMK420" --workflow firmware.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId')}
+          run=${ASKED:-$(gh api "repos/$SMK420/actions/artifacts?name=firmware&per_page=40" --jq '[.artifacts[] | select(.workflow_run.head_branch == "main" and (.expired | not))] | max_by(.created_at).workflow_run.id')}
           echo "firmware=$run" | tee -a "$GITHUB_OUTPUT"
           echo "commit=$(gh run view "$run" --repo "$SMK420" --json headSha --jq .headSha)" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
