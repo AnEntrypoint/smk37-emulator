@@ -37,7 +37,14 @@ jobs:
       - id: which
         env: {ASKED: '${{ inputs.firmware }}'}
         run: |
-          run=${ASKED:-$(gh api "repos/$SMK420/actions/artifacts?name=firmware&per_page=40" --jq '[.artifacts[] | select(.workflow_run.head_branch == "main" and (.expired | not))] | max_by(.created_at).workflow_run.id')}
+          if [ -z "$ASKED" ]; then
+            for id in $(gh api "repos/$SMK420/actions/artifacts?name=firmware&per_page=40" --jq '[.artifacts[] | select(.workflow_run.head_branch == "main" and (.expired | not))] | sort_by(.created_at) | reverse | .[].workflow_run.id'); do
+              [ "$(gh api "repos/$SMK420/actions/runs/$id" --jq .conclusion)" = success ] && { run=$id; break; }
+            done
+          else
+            run=$ASKED
+          fi
+          test -n "${run:-}" || { echo "no successful firmware run"; exit 1; }
           echo "firmware=$run" | tee -a "$GITHUB_OUTPUT"
           echo "commit=$(gh run view "$run" --repo "$SMK420" --json headSha --jq .headSha)" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -77,6 +84,7 @@ jobs:
           chmod +x "$RUNNER_TEMP"/tool/*
           [ -f "$RUNNER_TEMP/tool/glass_read" ] && glass=$RUNNER_TEMP/tool/glass_read
           package=$(find "$RUNNER_TEMP/firmware" -name package.fwsc | head -n 1)
+          test -n "$package" || { echo "firmware run $RUN has no package.fwsc"; exit 1; }
           sha256sum "$package" | cut -d' ' -f1
           set -o pipefail
           "$RUNNER_TEMP/tool/smk37" "$(dirname "$package")" random $INSTEAD --setup "$SETUPS" --map instrument/cases/map.tsv ${LIMIT:+--limit "$LIMIT"} ${glass:+--glass "$glass"} --seed $((GITHUB_RUN_ID % 1000000 * 100000 + MACHINE * 20000)) --runs 20000 --seconds "$SECONDS_A_PLAY" --minutes "$MINUTES" --out "$RUNNER_TEMP/found" | sed "s#$(dirname "$package")#$RUN#; s#$RUNNER_TEMP/found/##g" | tee "$RUNNER_TEMP/told.txt"
