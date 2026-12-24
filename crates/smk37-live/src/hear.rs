@@ -633,6 +633,18 @@ mod tests {
     }
 
     #[test]
+    fn a_pumped_bass_has_no_kick_to_dip_after() {
+        let drum = Drum::new(kick(), &kick());
+        let mut s = blank(6000.0);
+        for i in 0..12 { add(&mut s, 500.0 * i as f32 + 300.0, &bass(49.0, 200.0)); }
+        let dips = |s: &Sound| { let a = cut(s, 2100.0, 2000.0); let kicks: Vec<f32> = a.strikes_of(&drum, true).into_iter().filter(|k| k.1 == Certainty::Yes).map(|k| k.0).collect(); s.part(2100.0, 4100.0).dips_after(&a.inside(&kicks)) };
+        assert!(dips(&s).is_empty());
+        for i in 0..12 { add(&mut s, 500.0 * i as f32, &kick()); }
+        assert_eq!(dips(&s).len(), 3);
+        assert!(dips(&s).iter().all(|d| *d >= 3.0), "{:?}", dips(&s));
+    }
+
+    #[test]
     fn a_bass_without_the_hiss_is_no_snare() {
         let snare = |seed: u32| { let mut s = blank(250.0); add(&mut s, 0.0, &hat(seed)); let mut body = saw(210.0, 250.0, 0.35, 2); for (i, v) in body.0.iter_mut().enumerate() { *v *= (-(i as f32) / RATE * 25.0).exp(); } add(&mut s, 0.0, &body); s };
         let drum = Drum::new(snare(5), &snare(6));

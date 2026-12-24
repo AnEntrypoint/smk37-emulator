@@ -362,11 +362,6 @@ impl<'a> Player<'a> {
     }
 
     fn key_tone(&self, key: &str) -> f32 { self.known.base * 2f32.powf((number(&key[1..]) - 1.0) / 12.0) }
-    fn hits(&self, s: &Sound, what: &str, key: &str) -> Vec<f32> {
-        if what == "drum" { return s.onsets_like(&self.known.drums[number(&key[1..]) as usize - 1].sound); }
-        let kicks = s.onsets_like(&self.known.drums[0].sound);
-        s.onsets().into_iter().filter(|o| kicks.iter().all(|k| (k - o).abs() > 12.0)).collect()
-    }
     fn struck(&self, name: &str, what: &str, key: &str, counted: &[Certainty]) -> Vec<f32> {
         let a = &self.around[name];
         if what == "drum" {
@@ -378,7 +373,7 @@ impl<'a> Player<'a> {
         a.strikes().into_iter().filter(|o| kicks.iter().all(|k| (k - o).abs() > 12.0)).collect()
     }
     fn has(&self, s: &Sound, what: &str, key: &str) -> bool {
-        if what == "note" { s.has_tone(note_tone(key)) } else if what == "key" { s.has_tone(self.key_tone(key)) } else { !self.hits(s, what, key).is_empty() }
+        if what == "note" { s.has_tone(note_tone(key)) } else if what == "key" { s.has_tone(self.key_tone(key)) } else { !s.onsets().is_empty() }
     }
     fn round(&self, found: &[f32], places: &[f32], length: f32) -> bool {
         found.iter().any(|zero| places.iter().all(|p| found.iter().any(|f| { let off = (f - zero - p).rem_euclid(length); off < 12.0 || off > length - 12.0 })))
@@ -388,6 +383,7 @@ impl<'a> Player<'a> {
         let a = &self.around[&w[0]];
         let struck = |what: &str, key: &str| self.struck(&w[0], what, key, if certain { SURELY } else { POSSIBLY });
         let against = |what: &str, key: &str| self.struck(&w[0], what, key, if certain { NOT_EXCLUDED } else { SURELY });
+        let counted = if certain { SURELY } else { NOT_EXCLUDED };
         let told = |found: &[f32], right: Result<(), String>, by_rounds: bool, also: Vec<f32>| {
             let reach = a.reach(by_rounds);
             let others = if also.is_empty() { String::new() } else { format!(", in no named place {also:.0?}") };
@@ -412,6 +408,17 @@ impl<'a> Player<'a> {
                 let also = if rounds { a.out_of_place(&found, &zeros, &places, a.length(), 14.0) } else { vec![] };
                 let verdict = told(&found, right, rounds, also);
                 Verdict { why: format!("{}, kick at {kicks:.0?}", verdict.why), ..verdict }
+            }
+            ("has", "drum") if w.get(4).is_some_and(|x| x == "until") => {
+                let found = a.inside(&self.struck(&w[0], "drum", &w[3], counted));
+                let there: Vec<bool> = (0..(a.length() / REST_STEP_MS) as usize).map(|i| found.iter().any(|at| (at / REST_STEP_MS) as usize == i)).collect();
+                let (right, why) = rests_after(&there, a.length(), number(&w[5]));
+                plain(right, format!("{why}, struck at {found:.0?}"))
+            }
+            ("dips", _) => {
+                let kicks = a.inside(&self.struck(&w[0], &w[5], &w[6], counted));
+                let deep = self.recordings[&w[0]].last().map(|s| s.dips_after(&kicks)).unwrap_or_default();
+                plain(!deep.is_empty() && deep.iter().all(|d| *d >= number(&w[3])), format!("dips of {deep:.1?} dB, struck at {kicks:.0?}"))
             }
             (verb @ ("has" | "lacks"), what) => {
                 let found = a.inside(&if verb == "has" { struck(what, &w[3]) } else { against(what, &w[3]) });
@@ -505,10 +512,8 @@ impl<'a> Player<'a> {
                     Some("until") => {
                         let end = number(&w[5]);
                         let whole = a.0.len() as f32 * 1000.0 / RATE;
-                        let there: Vec<bool> = (0..(whole / 250.0) as usize).map(|i| self.has(&a.part(i as f32 * 250.0, i as f32 * 250.0 + 250.0), what, key)).collect();
-                        let round = there.len();
-                        let gap = (0..round).map(|i| (0..round).take_while(|n| !there[(i + n) % round]).count()).max().unwrap_or(0) as f32 * 250.0;
-                        (gap < whole && if whole > end { gap >= whole - end - 250.0 } else { gap <= 750.0 }, format!("longest rest {gap:.0} of {whole:.0} ms"))
+                        let there: Vec<bool> = (0..(whole / REST_STEP_MS) as usize).map(|i| self.has(&a.part(i as f32 * REST_STEP_MS, (i + 1) as f32 * REST_STEP_MS), what, key)).collect();
+                        rests_after(&there, whole, end)
                     }
                     _ => { let there = self.has(&a, what, key); (there == (verb == "has"), format!("there: {there}")) }
                 }
@@ -525,11 +530,7 @@ impl<'a> Player<'a> {
                 let steady = |found: &[f32], off: f32| found.len() >= 3 && found.windows(2).take(3).all(|p| (p[1] - p[0] - gap).abs() < off);
                 (steady(&found, 10.0) || steady(&swells, 12.5), format!("heard at {found:.0?}, level rises at {swells:.0?}"))
             }
-            ("dips", _) if w.get(4).map(String::as_str) == Some("after") => {
-                let kicks = self.hits(&a, &w[5], &w[6]);
-                let deep = a.dips_after(&kicks);
-                (!a.silent() && !deep.is_empty() && deep.iter().all(|d| *d >= number(&w[3])), format!("dips of {deep:.1?} dB, struck at {kicks:.0?}"))
-            }
+            ("dips", _) if w.get(4).is_some_and(|x| x == "after") => (false, "it is silent".into()),
             ("dips", _) => {
                 let gap = number(&w[5]);
                 let (at, deep) = s.dips(gap);
@@ -823,6 +824,14 @@ fn hue(c: u32) -> &'static str {
     else if b > 0.5 { "cyan" } else if r > 0.5 { "yellow" } else { "green" }
 }
 
+const REST_STEP_MS: f32 = 250.0;
+
+fn rests_after(there: &[bool], whole: f32, end: f32) -> (bool, String) {
+    let round = there.len();
+    let gap = (0..round).map(|i| (0..round).take_while(|n| !there[(i + n) % round]).count()).max().unwrap_or(0) as f32 * REST_STEP_MS;
+    (gap < whole && if whole > end { gap >= whole - end - REST_STEP_MS } else { gap <= 3.0 * REST_STEP_MS }, format!("longest rest {gap:.0} of {whole:.0} ms"))
+}
+
 struct Verdict { right: bool, why: String, reach: Option<Reach>, also: Vec<f32> }
 
 fn reach_in_words(reach: Reach) -> &'static str {
@@ -847,7 +856,7 @@ fn drums_asked_for(lines: &[String], name: &str) -> Vec<String> {
 
 fn asks_for_strikes(w: &[String]) -> bool {
     let word = |i: usize| w.get(i).map_or("", String::as_str);
-    word(1) == "onsets" || word(1) == "repeats" && number(word(3)) >= SHORTEST_ROUND_MS || matches!(word(1), "has" | "lacks") && (word(4) == "at" || word(2) == "drum" && word(4) != "until")
+    word(1) == "onsets" || word(1) == "repeats" && number(word(3)) >= SHORTEST_ROUND_MS || matches!(word(1), "has" | "lacks") && (word(4) == "at" || word(2) == "drum") || word(1) == "dips" && word(4) == "after"
 }
 
 fn tap_shape(w: &[String]) -> (u64, f32) {
@@ -878,6 +887,22 @@ mod tests {
     fn read(text: &str) -> Result<Case, String> {
         let given = HashMap::from([("beat".to_string(), vec!["tap L1".to_string()])]);
         case_of(&blocks(text)[0], &given)
+    }
+
+    #[test]
+    fn a_part_that_ends_is_followed_by_a_rest() {
+        let round = |until: usize| (0..16).map(|i| i < until).collect::<Vec<_>>();
+        assert!(rests_after(&round(8), 4000.0, 2000.0).0);
+        assert!(!rests_after(&round(16), 4000.0, 2000.0).0);
+        assert!(!rests_after(&round(0), 4000.0, 2000.0).0);
+        assert!(rests_after(&round(16), 4000.0, 4000.0).0);
+        assert!(!rests_after(&round(8), 4000.0, 4000.0).0);
+    }
+
+    #[test]
+    fn lines_on_a_drum_are_all_judged_by_its_wave() {
+        for line in ["x dips by 3 after drum L1", "x has drum L1 until 2000", "x has drum L1", "x lacks drum L1", "x onsets 4 every 500 of drum L1"] { assert_eq!((asks_for_strikes(&words(line)), drums_asked_for(&[line.into()], "x")), (true, vec!["L1".to_string()]), "{line}"); }
+        assert!(!asks_for_strikes(&words("x dips by 20 every 125")) && !asks_for_strikes(&words("x has key U1 until 2000")));
     }
 
     #[test]
@@ -1135,8 +1160,9 @@ pub fn run(order: &Order) -> Result<(bool, Value), String> {
     if outcomes.len() < runs.len() { return Err(format!("only {} of {} cases were played", outcomes.len(), runs.len())); }
     let wrong = outcomes.iter().filter(|o| !o.problems.is_empty()).count();
     let not_known = outcomes.iter().filter(|o| o.problems.is_empty() && !o.not_known.is_empty()).count();
+    let doubtful: usize = outcomes.iter().map(|o| o.not_known.len()).sum();
     let broken = outcomes.iter().filter(|o| (!o.problems.is_empty() || !o.not_known.is_empty() || o.left_out.is_some()) && order.shelf.must.contains(&o.name)).count();
-    if !order.quiet { println!("{} of {} played right, {left_out} left out, {not_known} not known; {broken} of those that must pass did not", outcomes.len() - wrong - left_out - not_known, outcomes.len()); }
+    if !order.quiet { println!("{} of {} played right, {left_out} left out, {not_known} not known ({doubtful} lines); {broken} of those that must pass did not", outcomes.len() - wrong - left_out - not_known, outcomes.len()); }
     let judged = |reach: Reach| outcomes.iter().flat_map(|o| &o.strikes).filter(|s| s["judged"] == reach_in_words(reach)).count();
     let lines = [Reach::BothEnds, Reach::EndOnly, Reach::RecordingAlone].map(|reach| (reach_in_words(reach), judged(reach)));
     if !order.quiet && lines.iter().any(|l| l.1 > 0) { println!("lines on strikes judged {}", lines.map(|(how, n)| format!("{how}: {n}")).join(", ")); }
@@ -1150,7 +1176,7 @@ pub fn run(order: &Order) -> Result<(bool, Value), String> {
     let trouble = order.shelf.trouble_with_ready().filter(|_| only_ready);
     if let Some(why) = trouble.as_ref().filter(|_| !order.quiet) { println!("{why}"); }
     let nothing_played = outcomes.len() == left_out;
-    Ok((if only_ready { broken == 0 && trouble.is_none() } else { wrong == 0 && not_known == 0 && !nothing_played }, json!({"trouble": trouble, "build": order.build.name, "played": outcomes.len(), "wrong": wrong, "not_known": not_known, "must_but_wrong": broken, "cases": all})))
+    Ok((if only_ready { broken == 0 && trouble.is_none() } else { wrong == 0 && not_known == 0 && !nothing_played }, json!({"trouble": trouble, "build": order.build.name, "played": outcomes.len(), "wrong": wrong, "not_known": not_known, "lines_not_known": doubtful, "must_but_wrong": broken, "cases": all})))
 }
 
 fn again(order: &Order, o: &Outcome) -> String { format!("{} run '{}[{}]'", order.again, o.name, o.setup) }
