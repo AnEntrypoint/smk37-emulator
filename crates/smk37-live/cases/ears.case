@@ -1,0 +1,133 @@
+case each-drum-is-itself
+covers ears
+in S
+each L1 L2 L3 L4 L5 L6 L7 L8 L9 L10 L11 L12
+wait 900
+listen EACH 500
+during EACH tap EACH
+EACH has drum EACH
+end
+
+case a-low-note-of-each-sound-is-no-drum
+covers ears
+in S
+repeat 4
+listen low 2000
+during low at 50 tap U1 200
+during low at 550 tap U1 200
+during low at 1050 tap U1 200
+during low at 1550 tap U1 200
+low sound
+each L1 L2 L3 L4 L5 L6 L7 L8 L9 L10 L11 L12
+low lacks drum EACH
+end
+wait 300
+tap PATCH
+wait 1500
+end
+
+case the-bass-alone-does-not-stand-for-the-kick
+covers ears
+in S
+tap PAD1
+wait 440
+repeat 4
+tap U1 200
+wait 300
+end
+tap PAD1
+wait 2440
+listen alone 2000
+alone lacks drum L1
+alone has key U1
+
+case the-kick-is-heard-beside-the-bass
+covers ears
+in S
+tap PAD1
+wait 440
+repeat 4
+tap L1
+wait 440
+end
+tap PAD1
+wait 440
+tap PAD2
+wait 190
+repeat 4
+tap U1 200
+wait 300
+end
+tap PAD2
+wait 2440
+listen both 2000
+both onsets 4 every 500 of drum L1
+both has key U1
+fader F3 300
+wait 2000
+listen quieter 2000
+quieter onsets 4 every 500 of drum L1
+fader F3 0
+wait 2000
+listen without 2000
+without lacks drum L1
+without has key U1
+
+case a-turned-kick-is-heard-or-not-known
+covers ears
+in S
+tap PAD1
+wait 440
+repeat 4
+tap L1
+wait 440
+end
+tap PAD1
+wait 1000
+each K1 K2 K5 K6 K7 K8
+down FB
+wait 400
+tap L1
+wait 40
+turn EACH 60 over 1500
+up FB
+wait 2000
+listen high 2000
+high onsets 4 every 500 of drum L1
+down FB
+wait 400
+tap L1
+wait 40
+turn EACH -140 over 3000
+up FB
+wait 2000
+listen low 2000
+low onsets 4 every 500 of drum L1
+end
+
+case the-kick-is-heard-under-held-notes
+covers ears
+in S
+tap PAD1
+wait 440
+repeat 4
+tap L1
+wait 440
+end
+tap PAD1
+wait 440
+down U5
+down U8
+down U13
+down U20
+down U25
+wait 2000
+listen under 2000
+under onsets 4 every 500 of drum L1
+fader F3 900
+wait 300
+fader F3 0
+wait 2000
+listen notes 2000
+notes lacks drum L1
+notes sound

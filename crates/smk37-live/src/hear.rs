@@ -167,6 +167,15 @@ impl Sound {
             now.iter().zip(&then).map(|(n, t)| (n - if blank { 0.0 } else { *t }).max(0.0).sqrt()).collect::<Vec<_>>()
         }).collect()
     }
+    fn lacks_bands_of(&self, at_ms: f32, one: &Sound) -> bool {
+        let of = |s: &Sound, at: f32| { let mark = s.mark(at); (0..24).map(|b| db((0..5).map(|k| mark[k * 24 + b] * mark[k * 24 + b]).sum::<f32>())).collect::<Vec<f32>>() };
+        let (here, own) = (of(self, at_ms), of(one, one.onsets().first().cloned().unwrap_or(KEPT_AROUND_MS)));
+        let top = |s: &[f32]| s.iter().cloned().fold(-120.0, f32::max);
+        let strong: Vec<usize> = (0..24).filter(|&b| own[b] > top(&own) - A_BAND_COUNTS_DB).collect();
+        let quieter = top(&strong.iter().map(|&b| here[b]).collect::<Vec<_>>()) - top(&own);
+        let short = strong.iter().filter(|&&b| here[b] < own[b] + quieter - A_BAND_IS_THERE_DB).count();
+        short as f32 > 0.25 * strong.len() as f32
+    }
     pub fn onsets_like(&self, one: &Sound) -> Vec<f32> {
         let start = one.onsets().first().cloned().unwrap_or(0.0);
         let pattern = one.mark(start);
@@ -208,17 +217,23 @@ impl Sound {
         found
     }
     pub fn dips(&self, every_ms: f32) -> (Vec<f32>, Vec<f32>) {
-        let levels = self.levels(20.0);
-        let round = (every_ms / 20.0).round() as usize;
-        let lowest = |from: usize, to: usize| {
-            let least = levels[from..to].iter().cloned().fold(0.0, f32::min);
-            let there: Vec<usize> = (from..to).filter(|&i| levels[i] < least + 1.0).collect();
-            (there.iter().sum::<usize>() as f32 / there.len() as f32 * 20.0 + 10.0, levels[from..to].iter().cloned().fold(-90.0, f32::max) - least)
+        let (levels, fine) = (self.levels(20.0), self.levels(5.0));
+        let length = levels.len() as f32 * 20.0;
+        if every_ms < 60.0 || length < 2.0 * every_ms { return (vec![], vec![]); }
+        let ends = |of: &[f32]| (of.iter().cloned().fold(0.0, f32::min), of.iter().cloned().fold(-90.0, f32::max));
+        let trough = |from: f32| {
+            let part = |step: f32, count: usize| ((from / step).round() as usize).min(count)..(((from + every_ms) / step).round() as usize).min(count);
+            let (least, most) = ends(&levels[part(20.0, levels.len())]);
+            let (low, high) = ends(&fine[part(5.0, fine.len())]);
+            let below: Vec<usize> = part(5.0, fine.len()).filter(|&i| fine[i] <= (low + high) / 2.0).collect();
+            (below.iter().sum::<usize>() as f32 / below.len().max(1) as f32 * 5.0 + 2.5, most - least)
         };
-        if round < 3 || levels.len() < 2 * round { return (vec![], vec![]); }
-        let deepest = (lowest(0, round).0 / 20.0) as usize;
-        let start = (deepest + round - round / 2) % round;
-        (0..(levels.len() - start) / round).map(|i| lowest(start + i * round, start + (i + 1) * round)).unzip()
+        let start = (trough(0.0).0 + every_ms / 2.0) % every_ms;
+        (0..((length - start) / every_ms + 0.01) as usize).map(|i| trough(start + i as f32 * every_ms)).unzip()
+    }
+    pub fn course_apart(&self, other: &Sound) -> f32 {
+        let (a, b): (Vec<f32>, Vec<f32>) = self.levels(20.0).into_iter().zip(other.levels(20.0)).map(|(a, b)| (a.max(QUIETEST_DB), b.max(QUIETEST_DB))).unzip();
+        (0..a.len()).map(|shift| (0..a.len()).map(|i| (a[i] - b[(i + shift) % b.len()]).abs()).sum::<f32>() / a.len() as f32).fold(f32::MAX, f32::min)
     }
     pub fn dips_after(&self, kicks: &[f32]) -> Vec<f32> {
         kicks.windows(2).filter(|k| k[1] - k[0] > 340.0).map(|k| self.part(k[1] - 60.0, k[1]).loudness() - self.part(k[0] + 200.0, k[0] + 280.0).loudness()).collect()
@@ -240,6 +255,103 @@ const OFF_THE_GRID_MS: f32 = 10.0;
 const ROUND_IS_WHOLE_MS: f32 = 12.0;
 
 const LEVEL_OVER_MS: f32 = 40.0;
+const QUIETEST_DB: f32 = -60.0;
+const LAID_OVER_MS: f32 = 120.0;
+const LAID_BESIDE_MS: f32 = 22.0;
+const SAME_WAVE: f32 = 0.8;
+const NOT_THAT_WAVE: f32 = 0.6;
+const LEAST_SIZE: f32 = 0.05;
+const A_SECOND_STRIKE: f32 = 0.85;
+const HEARD_AMONG_OTHERS: f32 = 0.25;
+const MOST_STRIKES: usize = 200;
+const LEFT_OF_IT_AT_LEAST: f32 = 0.03;
+const SURELY_LESS: f32 = 0.5;
+const A_BAND_COUNTS_DB: f32 = 16.0;
+const A_BAND_IS_THERE_DB: f32 = 12.0;
+const FULL_SIZE: std::ops::Range<f32> = 0.6..1.6;
+const ABOVE_THE_REST: f32 = 4.0;
+const FALLS_ALIKE_DB: f32 = 4.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Certainty { Yes, No, Unsure, SomethingStruck }
+
+#[derive(Clone)]
+pub struct Drum { pub sound: Sound, after_quiet: Sound, wave: Vec<f32>, repeats: bool, told_after: f32, pub alike_again: f32, turned: bool }
+
+impl Drum {
+    pub fn new(sound: Sound, again: &Sound) -> Drum {
+        let begin = sound.0.iter().position(|v| v.abs() > 0.02 * sound.peak()).unwrap_or(0);
+        let wave = sound.0[begin..(begin + (LAID_OVER_MS * RATE / 1000.0) as usize).min(sound.0.len())].to_vec();
+        let quiet = vec![0.0; (KEPT_AROUND_MS * RATE / 1000.0) as usize];
+        let after_quiet = Sound([&quiet[..], &sound.0[..]].concat(), vec![]);
+        let told = after_quiet.onsets().first().map_or(0.0, |at| at - KEPT_AROUND_MS);
+        let told_after = told - begin as f32 * 1000.0 / RATE;
+        let mut drum = Drum { sound, after_quiet, wave, repeats: true, told_after, alike_again: 0.0, turned: false };
+        drum.alike_again = if again.silent() { 0.0 } else { Laid::over(again, &drum).alike.iter().cloned().fold(0.0, f32::max) };
+        drum.repeats = drum.alike_again > 0.95;
+        drum
+    }
+    pub fn as_it_stands(sound: Sound, like: &Drum) -> Drum {
+        if sound.silent() || sound.peak() < LEFT_OF_IT_AT_LEAST * like.sound.peak() { return like.clone(); }
+        let now = Drum::new(sound, &like.sound);
+        Drum { turned: now.alike_again < 0.95, repeats: like.repeats, ..now }
+    }
+    pub fn repeats(&self) -> bool { self.repeats }
+    fn falls_by(&self, whole: &Sound, begin_ms: f32) -> f32 {
+        let own = |from: f32, to: f32| bands(&Sound(self.wave.clone(), vec![]).part(from, to).0);
+        let strongest = own(20.0, 43.0).iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |(band, _)| band);
+        let level = |from: f32| db(bands(&whole.part(begin_ms + from, begin_ms + from + 23.0).0)[strongest]);
+        level(20.0) - level(95.0)
+    }
+}
+
+struct Laid { size: Vec<f32>, alike: Vec<f32>, usual: f32 }
+
+impl Laid {
+    fn over(whole: &Sound, drum: &Drum) -> Laid {
+        let (x, t) = (&whole.0, &drum.wave);
+        let own = t.iter().map(|v| v * v).sum::<f32>();
+        if x.len() < t.len() || own < 1e-6 { return Laid { size: vec![], alike: vec![], usual: 0.0 }; }
+        let n = (x.len() + t.len()).next_power_of_two();
+        let turned = |from: &[f32]| { let (mut re, mut im) = (vec![0.0; n], vec![0.0; n]); re[..from.len()].copy_from_slice(from); transform(&mut re, &mut im); (re, im) };
+        let ((a, b), (c, d)) = (turned(x), turned(t));
+        let mut re: Vec<f32> = (0..n).map(|i| a[i] * c[i] + b[i] * d[i]).collect();
+        let mut im: Vec<f32> = (0..n).map(|i| a[i] * d[i] - b[i] * c[i]).collect();
+        transform(&mut re, &mut im);
+        let energy: Vec<f64> = std::iter::once(0.0).chain(x.iter().scan(0.0f64, |sum, v| { *sum += (*v as f64) * (*v as f64); Some(*sum) })).collect();
+        let places = x.len() - t.len() + 1;
+        let size: Vec<f32> = (0..places).map(|i| re[i] / n as f32 / own).collect();
+        let alike = (0..places).map(|i| size[i] * (own / ((energy[i + t.len()] - energy[i]) as f32 + 1e-9)).sqrt()).collect();
+        let mut sorted: Vec<f32> = size.iter().step_by(37).map(|v| v.abs()).collect();
+        sorted.sort_by(f32::total_cmp);
+        let usual = sorted.get(sorted.len() * 7 / 10).cloned().unwrap_or(0.0);
+        Laid { size, alike, usual }
+    }
+    fn best(&self, begin_ms: f32) -> Option<(usize, f32, f32)> {
+        let place = |ms: f32| (ms.max(0.0) * RATE / 1000.0) as usize;
+        (place(begin_ms - LAID_BESIDE_MS)..place(begin_ms + LAID_BESIDE_MS).min(self.size.len())).max_by(|a, b| self.size[*a].total_cmp(&self.size[*b])).map(|i| (i, self.size[i], self.alike[i]))
+    }
+    fn is_it(&self, size: f32, alike: f32) -> bool { alike >= SAME_WAVE || FULL_SIZE.contains(&size) && size >= ABOVE_THE_REST * self.usual && alike >= HEARD_AMONG_OTHERS }
+    fn places(&self, drum: &Drum) -> Vec<(f32, Certainty)> {
+        let wave = &drum.wave;
+        let beside = (LAID_BESIDE_MS * RATE / 1000.0) as usize;
+        let own = wave.iter().map(|v| v * v).sum::<f32>().max(1e-9);
+        let echo: Vec<f32> = (0..wave.len()).map(|lag| wave[lag..].iter().zip(wave).map(|(a, b)| a * b).sum::<f32>() / own).collect();
+        let (mut size, mut found, mut bigger) = (self.size.clone(), vec![], vec![]);
+        while found.len() < MOST_STRIKES {
+            let fits = |i: &usize| size[*i] > LEAST_SIZE && self.is_it(size[*i], self.alike[*i] * size[*i] / self.size[*i].abs().max(1e-6));
+            let Some(at) = (0..size.len()).filter(fits).max_by(|a, b| size[*a].total_cmp(&size[*b])) else { break };
+            let taken = size[at];
+            for i in at.saturating_sub(echo.len() - 1)..(at + echo.len()).min(size.len()) { size[i] -= taken * echo[i.abs_diff(at)]; }
+            let end = (at + beside).min(size.len());
+            size[at.saturating_sub(beside)..end].fill(0.0);
+            let may_be_its_ringing = bigger.iter().any(|&(b, size)| b < at && at - b < 2 * echo.len() && taken < A_SECOND_STRIKE * size);
+            bigger.push((at, taken));
+            found.push((at as f32 * 1000.0 / RATE + drum.told_after, if may_be_its_ringing { Certainty::Unsure } else { Certainty::Yes }));
+        }
+        found
+    }
+}
 const A_STRIKE_ADDS_DB: f32 = 2.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -266,6 +378,32 @@ impl Around {
     }
     pub fn strikes(&self) -> Vec<f32> { self.seen(self.whole.onsets()) }
     pub fn strikes_like(&self, one: &Sound) -> Vec<f32> { self.seen(self.whole.onsets_like(one)) }
+    pub fn strikes_of(&self, drum: &Drum, as_it_stands: bool) -> Vec<(f32, Certainty)> {
+        let laid = drum.repeats.then(|| Laid::over(&self.whole, drum));
+        let no = if as_it_stands && !drum.turned { Certainty::No } else { Certainty::Unsure };
+        let judged = |at: f32| match &laid {
+            None => if self.whole.lacks_bands_of(at, &drum.after_quiet) { no } else { Certainty::Yes },
+            Some(laid) => match laid.best(at - drum.told_after) {
+                Some((_, size, alike)) if laid.is_it(size, alike) => Certainty::Yes,
+                Some((begin, size, alike)) => {
+                    let begin = begin as f32 * 1000.0 / RATE;
+                    let falls_apart = (drum.falls_by(&self.whole, begin) - drum.falls_by(&Sound(drum.wave.clone(), vec![]), 0.0)).abs();
+                    if size < SURELY_LESS || alike < NOT_THAT_WAVE && falls_apart > FALLS_ALIKE_DB { no } else { Certainty::Unsure }
+                }
+                None => Certainty::Unsure,
+            },
+        };
+        let mut found: Vec<(f32, Certainty)> = laid.iter().flat_map(|laid| laid.places(drum)).collect();
+        for at in self.whole.onsets_like(&drum.after_quiet) {
+            if found.iter().all(|f| (f.0 - at).abs() > LAID_BESIDE_MS + 5.0) { found.push((at, judged(at))); }
+        }
+        if drum.turned || !as_it_stands {
+            for at in self.whole.onsets() { if found.iter().all(|f| (f.0 - at).abs() > LAID_BESIDE_MS + 5.0) { found.push((at, Certainty::SomethingStruck)); } }
+        }
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let kept = self.seen(found.iter().map(|f| f.0).collect());
+        found.into_iter().map(|(at, known)| (at - self.lead_ms, known)).filter(|f| kept.contains(&f.0)).collect()
+    }
     pub fn inside(&self, strikes: &[f32]) -> Vec<f32> { strikes.iter().cloned().filter(|at| (0.0..self.length_ms).contains(at)).collect() }
 
     fn missing(&self, strikes: &[f32], first: f32, gap: f32, off: f32) -> Vec<f32> {
@@ -273,13 +411,17 @@ impl Around {
         (begin..).map(|i| first + i as f32 * gap).take_while(|at| *at < self.to_ms).filter(|at| strikes.iter().all(|s| (s - at).abs() > off)).collect()
     }
 
-    pub fn steady(&self, strikes: &[f32], count: usize, gap: f32) -> Result<(), String> {
+    pub fn steady(&self, strikes: &[f32], count: usize, gap: f32) -> Result<(), String> { self.steady_but_for(strikes, strikes, count, gap) }
+    pub fn steady_but_for(&self, strikes: &[f32], strays: &[f32], count: usize, gap: f32) -> Result<(), String> {
         let inside = self.inside(strikes);
         if !self.is_rounds_of(count, gap) {
-            return if every(&inside, count, gap) { Ok(()) } else { Err(String::new()) };
+            let (these, those) = (every(&inside, count, gap), every(&self.inside(strays), count, gap));
+            let right = if strays.len() > strikes.len() { these && those } else { these || those };
+            return if right { Ok(()) } else { Err(String::new()) };
         }
-        let Some(&first) = inside.first() else { return Err("no strike".into()) };
-        let extra: Vec<f32> = self.sure(strikes).into_iter().filter(|at| {
+        let surer = self.inside(if strays.len() < strikes.len() { strays } else { strikes });
+        let Some(&first) = surer.first().or(inside.first()) else { return Err("no strike".into()) };
+        let extra: Vec<f32> = self.sure(strays).into_iter().filter(|at| {
             let off = (at - first).rem_euclid(gap);
             off.min(gap - off) > OFF_THE_GRID_MS
         }).collect();
@@ -415,13 +557,28 @@ mod tests {
     }
 
     #[test]
+    fn a_silent_trough_is_told_by_its_middle() {
+        let gated = tone(262.0, 2000.0, |ms| if (ms + 20.0) % 125.0 < 62.5 { -70.0 - 15.0 * ((ms * 0.37).sin()).abs() } else { -20.0 });
+        let (at, deep) = gated.dips(125.0);
+        assert!(at.len() >= 14 && deep.iter().all(|d| *d > 40.0) && at.windows(2).all(|p| (p[1] - p[0] - 125.0).abs() <= 6.0), "{at:?}");
+    }
+
+    #[test]
+    fn shapes_that_differ_only_in_time_are_told_apart_and_the_same_one_begun_later_is_not() {
+        let gated = |round: f32, open: f32, late: f32| tone(262.0, 2000.0, move |ms| if (ms + late).rem_euclid(round) < open * round { -20.0 } else { -50.0 });
+        let apart = |b: Sound| gated(500.0, 0.5, 0.0).course_apart(&b);
+        assert!(apart(gated(500.0, 0.5, 170.0)) < 1.0, "{}", apart(gated(500.0, 0.5, 170.0)));
+        assert!(apart(gated(250.0, 0.5, 0.0)) > 5.0 && apart(gated(125.0, 0.5, 30.0)) > 5.0);
+    }
+
+    #[test]
     fn a_dip_is_as_deep_and_where_it_is() {
         let narrow = tone(1000.0, 1500.0, |ms| if (240.0..282.0).contains(&(ms % 500.0)) { -50.0 } else { -20.0 }).dips(500.0);
         assert!(narrow.1.iter().all(|d| (d - 30.0).abs() < 1.0), "{narrow:?}");
         let brief = tone(1000.0, 1500.0, |ms| if (250.0..267.0).contains(&(ms % 500.0)) { -50.0 } else { -20.0 }).dips(500.0);
         assert!(brief.1.iter().all(|d| *d < 16.0), "{brief:?}");
         let floor = |rest: f32| tone(1000.0, 1500.0, move |ms| { let ms = ms % 500.0; if (200.0..300.0).contains(&ms) { -50.0 } else if (300.0..400.0).contains(&ms) { -50.0 + rest } else { -20.0 } }).dips(500.0).0[0];
-        assert!((floor(0.85) - 300.0).abs() < 11.0 && (floor(1.15) - 250.0).abs() < 11.0, "{} {}", floor(0.85), floor(1.15));
+        assert!([0.85, 1.15, 14.0].iter().all(|rest| (floor(*rest) - 300.0).abs() < 4.0) && (floor(16.0) - 250.0).abs() < 4.0, "{} {}", floor(14.0), floor(16.0));
         let shaped = tone(1000.0, 1000.0, |ms| if (200.0..280.0).contains(&(ms % 500.0)) { -26.0 } else if ms % 500.0 > 440.0 { -14.0 } else { -20.0 });
         assert!(shaped.dips_after(&[0.0, 500.0]).iter().all(|d| (d - 12.0).abs() < 0.15), "{:?}", shaped.dips_after(&[0.0, 500.0]));
         assert_eq!([shaped.dips_after(&[0.0, 350.0]).len(), shaped.dips_after(&[0.0, 330.0]).len()], [1, 0]);
@@ -434,6 +591,75 @@ mod tests {
         assert!(found.len() >= 4 && found.windows(2).all(|p| (p[1] - p[0] - 375.0).abs() <= 12.0), "{found:?}");
         assert!(echoes(400.0).swells(375.0).windows(2).all(|p| (p[1] - p[0] - 375.0).abs() > 12.0));
         assert!(tone(262.0, 2000.0, |_| -30.0).swells(375.0).len() <= 1);
+    }
+
+    fn bass(hz: f32, ms: f32) -> Sound {
+        let mut s = saw(hz, ms, 0.25, 4);
+        let end = s.0.len();
+        for i in 0..200 { s.0[i] *= i as f32 / 200.0; s.0[end - 1 - i] *= i as f32 / 200.0; }
+        s
+    }
+    fn heard(whole: &Sound, drum: &Drum) -> (usize, usize) {
+        let found = cut(whole, 2100.0, 2000.0);
+        let strikes: Vec<_> = found.strikes_of(drum, true).into_iter().filter(|s| (0.0..2000.0).contains(&s.0)).collect();
+        (strikes.iter().filter(|s| s.1 == Certainty::Yes).count(), strikes.iter().filter(|s| s.1 == Certainty::Unsure).count())
+    }
+
+    #[test]
+    fn a_drum_is_known_by_its_wave_alone_quieter_and_under_sixteen_notes() {
+        let drum = Drum::new(kick(), &kick());
+        assert!(drum.repeats());
+        let whole = kicks_at((0..12).map(|i| 500.0 * i as f32));
+        assert_eq!(heard(&whole, &drum), (4, 0));
+        let mut quiet = whole.clone();
+        for v in &mut quiet.0 { *v *= 0.2; }
+        assert_eq!(heard(&quiet, &drum), (4, 0));
+        let mut dense = whole;
+        for i in 0..16 { add(&mut dense, 0.0, &saw(65.4 * 2f32.powf(i as f32 * 3.0 / 12.0), 6000.0, 0.03, 8)); }
+        assert_eq!(heard(&dense, &drum).0, 4);
+        let mut notes = blank(6000.0);
+        for i in 0..16 { add(&mut notes, 0.0, &saw(65.4 * 2f32.powf(i as f32 * 3.0 / 12.0), 6000.0, 0.03, 8)); }
+        assert_eq!(heard(&notes, &drum).0, 0);
+    }
+
+    #[test]
+    fn a_bass_in_the_kick_s_places_is_no_kick() {
+        let drum = Drum::new(kick(), &kick());
+        for hz in [32.7, 41.2, 49.0, 55.0, 65.4, 98.0] {
+            let mut s = blank(6000.0);
+            for i in 0..12 { add(&mut s, 500.0 * i as f32, &bass(hz, 200.0)); }
+            assert_eq!(heard(&s, &drum).0, 0, "{hz}");
+        }
+    }
+
+    #[test]
+    fn a_bass_without_the_hiss_is_no_snare() {
+        let snare = |seed: u32| { let mut s = blank(250.0); add(&mut s, 0.0, &hat(seed)); let mut body = saw(210.0, 250.0, 0.35, 2); for (i, v) in body.0.iter_mut().enumerate() { *v *= (-(i as f32) / RATE * 25.0).exp(); } add(&mut s, 0.0, &body); s };
+        let drum = Drum::new(snare(5), &snare(6));
+        let row = |one: &dyn Fn(u32) -> Sound| { let mut s = blank(6000.0); for i in 0..12 { add(&mut s, 500.0 * i as f32, &one(i)); } s };
+        if !drum.repeats() { assert_eq!(heard(&row(&snare), &drum), (4, 0)); }
+        for hz in [55.0, 110.0, 206.0] { assert_eq!(heard(&row(&|_| bass(hz, 200.0)), &drum).0, 0, "{hz}"); }
+    }
+
+    #[test]
+    fn doubt_about_a_strike_leaves_the_line_open_both_ways() {
+        let a = cut(&kicks_at((0..12).map(|i| 500.0 * i as f32)), 1900.0, 2000.0);
+        let row = [100.0, 600.0, 1100.0, 1600.0];
+        let judged = |surely: &[f32], perhaps: &[f32]| (a.steady_but_for(surely, perhaps, 4, 500.0).is_ok(), a.steady_but_for(perhaps, surely, 4, 500.0).is_ok());
+        assert_eq!(judged(&row, &row), (true, true));
+        assert_eq!(judged(&row, &[36.0, 100.0, 600.0, 1100.0, 1600.0]), (false, true));
+        assert_eq!(judged(&[100.0, 1100.0, 1600.0], &row), (false, true));
+        assert_eq!(judged(&[100.0, 1100.0, 1600.0], &[100.0, 1100.0, 1600.0]), (false, false));
+        assert_eq!(judged(&[36.0, 100.0, 600.0, 1100.0, 1600.0], &[36.0, 100.0, 600.0, 1100.0, 1600.0]), (false, false));
+    }
+
+    #[test]
+    fn a_drum_that_never_sounds_twice_the_same_is_judged_by_its_colour() {
+        let drum = Drum::new(hat(5), &hat(6));
+        assert!(!drum.repeats());
+        let mut s = blank(6000.0);
+        for i in 0..12 { add(&mut s, 500.0 * i as f32, &hat(i)); }
+        assert_eq!(heard(&s, &drum), (4, 0));
     }
 
     fn blank(ms: f32) -> Sound { Sound(vec![0.0; (ms * RATE / 1000.0) as usize], vec![]) }

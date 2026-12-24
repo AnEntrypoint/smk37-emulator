@@ -1,5 +1,5 @@
 use crate::examine::Examination;
-use crate::hear::{at_places, cents, every, Around, Reach, Sound, KEPT_AROUND_MS, RATE};
+use crate::hear::{at_places, cents, every, Around, Certainty, Drum, Reach, Sound, KEPT_AROUND_MS, RATE};
 use crate::keyboard::*;
 use crate::midi::LINK;
 use crate::partner::{Partner, Refusal};
@@ -23,6 +23,17 @@ const PIXELS_ONE_SEES: usize = 12;
 const START: u64 = 2000;
 const JOINED: u64 = 3200;
 const KNOBS: usize = 8;
+const TAP_MS: u64 = 60;
+const DIAL_SETTLES_MS: u64 = 200;
+const QUIET_MS: u64 = 100;
+const A_BAR_MS: u64 = 2100;
+const STRIKE_ALONE_MS: u64 = 500;
+const A_COURSE_OF_ITS_OWN_DB: f32 = 2.0;
+const SURELY: &[Certainty] = &[Certainty::Yes];
+const NOT_EXCLUDED: &[Certainty] = &[Certainty::Yes, Certainty::Unsure];
+const POSSIBLY: &[Certainty] = &[Certainty::Yes, Certainty::Unsure, Certainty::SomethingStruck];
+const NOT_KNOWN: &str = "not known";
+const TURNS_THE_SOUND: [&str; 5] = ["turn", "dial", "fader", "wheel", "mc"];
 const SETUPS: [&str; 5] = ["S", "K", "M", "A", "S>M"];
 const WAYS: [&str; 2] = ["cold", "strict"];
 const CALM_MS: u64 = 600;
@@ -41,7 +52,7 @@ const BUTTONS: [(&str, u8); 18] = [
 #[derive(Clone)]
 pub struct Case { pub name: String, setups: Vec<String>, cold: bool, strict: bool, lines: Vec<String> }
 
-struct Known { shown: u32, drums: Vec<Sound>, base: f32, examine: Option<&'static Examination>, battery: bool, bootloader: Option<&'static [u8]> }
+struct Known { shown: u32, drums: Vec<Drum>, base: f32, examine: Option<&'static Examination>, battery: bool, bootloader: Option<&'static [u8]> }
 
 struct Light { line: String, at: u64, until: Option<u64>, acted: u64 }
 
@@ -62,6 +73,10 @@ struct Player<'a> {
     around: HashMap<String, Around>,
     calm_since: u64,
     strikes: Vec<Value>,
+    as_it_stands: HashMap<(String, String), Drum>,
+    turned: HashMap<String, bool>,
+    held: Vec<String>,
+    not_known: Vec<Problem>,
     pressed: HashMap<String, f32>,
     presses: usize,
     watched: HashMap<String, f32>,
@@ -168,7 +183,7 @@ impl<'a> Player<'a> {
 
     fn new(known: &'a Known, package: &'a [u8], flash: &[u8], strict: bool, partners: &'a (dyn Fn() -> Box<dyn Partner> + Sync)) -> Result<Player<'a>, String> {
         Ok(Player { k: Keyboard::on(package, Some(flash), Setup { strict, radio: partners().by_radio(), examine: known.examine, battery: known.battery, bootloader: known.bootloader, ..Default::default() })?, known, package, strict, jack: vec![], starts: vec![], began: HashMap::new(), partner: partners(), heard: vec![],
-            looks: vec![], recordings: HashMap::new(), around: HashMap::new(), calm_since: 0, strikes: vec![], pressed: HashMap::new(), presses: 0, watched: HashMap::new(), noted: vec![], picture: None, late: 0, dials: vec![], lights: vec![], acted: 0, moved: 0, problems: vec![] })
+            looks: vec![], recordings: HashMap::new(), around: HashMap::new(), calm_since: 0, strikes: vec![], as_it_stands: HashMap::new(), turned: HashMap::new(), held: vec![], not_known: vec![], pressed: HashMap::new(), presses: 0, watched: HashMap::new(), noted: vec![], picture: None, late: 0, dials: vec![], lights: vec![], acted: 0, moved: 0, problems: vec![] })
     }
     fn now(&self) -> u64 { self.k.microseconds() / 1000 }
     fn wrong(&mut self, line: &str, why: String) { let at = self.now(); self.problems.push(Problem { at, text: format!("{line}: {why}") }); }
@@ -215,6 +230,8 @@ impl<'a> Player<'a> {
         self.acted = self.now();
         self.moved = self.acted;
         self.calm_since = self.acted;
+        self.held.retain(|h| h != what);
+        if down { self.held.push(what.into()); }
         self.presses += (down && !what.starts_with(['L', 'U']) || down && what == "UNDO") as usize;
         if let Some((_, id)) = BUTTONS.iter().find(|b| b.0 == what) {
             self.k.act(Action::Key { id: smk::BTN0 + id, down });
@@ -232,20 +249,45 @@ impl<'a> Player<'a> {
         self.pass(ms);
         self.touch(&w[0], false, strength);
     }
-    fn sound_going_on(&mut self) -> Vec<i16> {
+    fn in_a_copy(&mut self, play: impl FnOnce(&mut Self)) -> Vec<i16> {
         let from = self.k.m.soc.periph.audio.len() & !1;
-        let ms = KEPT_AROUND_MS as u64 + 2;
-        if !self.partner.can_be_copied() {
-            self.pass(ms);
-            return self.k.m.soc.periph.audio[from..].to_vec();
-        }
         let heard = crate::apart::in_a_copy_of_this_process(|| {
-            self.pass(ms);
-            self.k.m.soc.periph.audio[from..].iter().map(i16::to_string).collect::<Vec<_>>().join(" ")
+            play(self);
+            self.k.m.soc.periph.audio.iter().skip(from).map(i16::to_string).collect::<Vec<_>>().join(" ")
         });
         heard.unwrap_or_default().split(' ').filter_map(|v| v.parse().ok()).collect()
     }
-    fn listen(&mut self, name: &str, ms: u64, during: &[Vec<String>], for_strikes: bool) {
+    fn sound_going_on(&mut self) -> Vec<i16> {
+        let ms = KEPT_AROUND_MS as u64 + 2;
+        if self.partner.can_be_copied() { return self.in_a_copy(|p| p.pass(ms)); }
+        let from = self.k.m.soc.periph.audio.len() & !1;
+        self.pass(ms);
+        self.k.m.soc.periph.audio[from..].to_vec()
+    }
+    fn quiet_for(&mut self, ms: u64, within: u64) -> bool {
+        let mut quiet = 0;
+        (0..within / QUIET_MS).any(|_| {
+            let from = self.k.m.soc.periph.audio.len() & !1;
+            self.pass(QUIET_MS);
+            quiet = if Sound::stereo(&self.k.m.soc.periph.audio[from..]).silent() { quiet + QUIET_MS } else { 0 };
+            quiet >= ms
+        })
+    }
+    fn strike_alone(&mut self, key: &str) -> Option<Sound> {
+        if !self.partner.can_be_copied() { return None; }
+        let frames = (STRIKE_ALONE_MS as f32 * RATE / 1000.0) as usize;
+        let heard = self.in_a_copy(|p| {
+            for what in std::mem::take(&mut p.held) { p.touch(&what, false, 100.0); p.pass(40); }
+            let quiet = p.quiet_for(A_BAR_MS, A_BAR_MS + 300) || { p.tap(&["PLAY".into()]); p.quiet_for(500, 5000) };
+            if !quiet { p.k.m.soc.periph.audio.clear(); return; }
+            p.touch(key, true, 100.0);
+            p.pass(TAP_MS);
+            p.touch(key, false, 100.0);
+            p.pass(STRIKE_ALONE_MS - TAP_MS + 2);
+        });
+        (heard.len() >= 2 * frames).then(|| Sound::stereo(&heard[heard.len() - 2 * frames..]))
+    }
+    fn listen(&mut self, name: &str, ms: u64, during: &[Vec<String>], for_strikes: bool, turned: Option<&[String]>) {
         let calm_before = self.now() >= self.calm_since + CALM_MS;
         let (mut list, mut end) = (vec![], 0u64);
         for d in during {
@@ -274,6 +316,14 @@ impl<'a> Player<'a> {
             let after = self.sound_going_on();
             let (before, heard) = self.k.m.soc.periph.audio[..to].split_at(from & !1);
             self.around.insert(name.into(), Around::new(before, heard, &after, during.is_empty(), calm_before));
+            self.turned.insert(name.into(), turned.is_some());
+            for key in turned.unwrap_or_default() {
+                let known = &self.known.drums[number(&key[1..]) as usize - 1];
+                match self.strike_alone(key) {
+                    Some(alone) => { self.as_it_stands.insert((name.into(), key.clone()), Drum::as_it_stands(alone, known)); }
+                    None => { self.as_it_stands.remove(&(name.into(), key.clone())); }
+                }
+            }
         }
     }
     fn once_shown(&mut self, right: impl Fn(&mut Self) -> bool) -> bool {
@@ -297,12 +347,12 @@ impl<'a> Player<'a> {
         while self.now() < start + 10_000 {
             if let Some(text) = target.strip_prefix('"') {
                 let shown = self.dial_text(knob);
-                if shown == text.trim_end_matches('"') { return; }
+                if shown == text.trim_end_matches('"') { self.pass(DIAL_SETTLES_MS); if self.dial_text(knob) == shown { return; } continue; }
                 self.turn(knob, way, 150);
                 if self.dial_text(knob) == shown { self.turn(knob, 4 * way, 600); if self.dial_text(knob) == shown { way = -way; } }
             } else {
                 let away = number(target) * 10.0 - self.dial_value(knob) as f32;
-                if away.abs() <= 10.0 { return; }
+                if away.abs() <= 10.0 { self.pass(DIAL_SETTLES_MS); if (number(target) * 10.0 - self.dial_value(knob) as f32).abs() <= 10.0 { return; } continue; }
                 let far = away.abs() > 80.0;
                 self.turn(knob, away.signum() as i32, if far { 25 } else { 100 });
             }
@@ -313,13 +363,18 @@ impl<'a> Player<'a> {
 
     fn key_tone(&self, key: &str) -> f32 { self.known.base * 2f32.powf((number(&key[1..]) - 1.0) / 12.0) }
     fn hits(&self, s: &Sound, what: &str, key: &str) -> Vec<f32> {
-        if what == "drum" { return s.onsets_like(&self.known.drums[number(&key[1..]) as usize - 1]); }
-        let kicks = s.onsets_like(&self.known.drums[0]);
+        if what == "drum" { return s.onsets_like(&self.known.drums[number(&key[1..]) as usize - 1].sound); }
+        let kicks = s.onsets_like(&self.known.drums[0].sound);
         s.onsets().into_iter().filter(|o| kicks.iter().all(|k| (k - o).abs() > 12.0)).collect()
     }
-    fn struck(&self, a: &Around, what: &str, key: &str) -> Vec<f32> {
-        if what == "drum" { return a.strikes_like(&self.known.drums[number(&key[1..]) as usize - 1]); }
-        let kicks = a.strikes_like(&self.known.drums[0]);
+    fn struck(&self, name: &str, what: &str, key: &str, counted: &[Certainty]) -> Vec<f32> {
+        let a = &self.around[name];
+        if what == "drum" {
+            let now = self.as_it_stands.get(&(name.into(), key.into()));
+            let drum = now.unwrap_or(&self.known.drums[number(&key[1..]) as usize - 1]);
+            return a.strikes_of(drum, now.is_some() || !self.turned[name]).into_iter().filter(|s| counted.contains(&s.1)).map(|s| s.0).collect();
+        }
+        let kicks = self.struck(name, "drum", "L1", if counted == SURELY { NOT_EXCLUDED } else { SURELY });
         a.strikes().into_iter().filter(|o| kicks.iter().all(|k| (k - o).abs() > 12.0)).collect()
     }
     fn has(&self, s: &Sound, what: &str, key: &str) -> bool {
@@ -329,7 +384,10 @@ impl<'a> Player<'a> {
         found.iter().any(|zero| places.iter().all(|p| found.iter().any(|f| { let off = (f - zero - p).rem_euclid(length); off < 12.0 || off > length - 12.0 })))
     }
 
-    fn judge_strikes(&self, w: &[String], a: &Around) -> Verdict {
+    fn judge_strikes(&self, w: &[String], certain: bool) -> Verdict {
+        let a = &self.around[&w[0]];
+        let struck = |what: &str, key: &str| self.struck(&w[0], what, key, if certain { SURELY } else { POSSIBLY });
+        let against = |what: &str, key: &str| self.struck(&w[0], what, key, if certain { NOT_EXCLUDED } else { SURELY });
         let told = |found: &[f32], right: Result<(), String>, by_rounds: bool, also: Vec<f32>| {
             let reach = a.reach(by_rounds);
             let others = if also.is_empty() { String::new() } else { format!(", in no named place {also:.0?}") };
@@ -342,7 +400,7 @@ impl<'a> Player<'a> {
         let old = |right: bool| if right { Ok(()) } else { Err(String::new()) };
         match (w[1].as_str(), w[2].as_str()) {
             ("has" | "lacks", what) if w.get(4).is_some_and(|x| x == "at") => {
-                let (places, kicks, found) = (numbers(5), a.inside(&self.struck(a, "drum", "L1")), self.struck(a, what, &w[3]));
+                let (places, kicks, found) = (numbers(5), a.inside(&struck("drum", "L1")), struck(what, &w[3]));
                 let inside = a.inside(&found);
                 let (rounds, zeros) = (a.goes_round(ROUND_MS), if kicks.is_empty() { since(&inside, &places) } else { kicks.clone() });
                 let right = if rounds {
@@ -356,7 +414,7 @@ impl<'a> Player<'a> {
                 Verdict { why: format!("{}, kick at {kicks:.0?}", verdict.why), ..verdict }
             }
             (verb @ ("has" | "lacks"), what) => {
-                let found = a.inside(&self.struck(a, what, &w[3]));
+                let found = a.inside(&if verb == "has" { struck(what, &w[3]) } else { against(what, &w[3]) });
                 plain(found.is_empty() == (verb == "lacks"), format!("heard at {found:.0?}"))
             }
             ("onsets", "at") => {
@@ -370,21 +428,27 @@ impl<'a> Player<'a> {
             }
             ("repeats", _) => { let found = a.strikes(); told(&found, a.comes_again(&found, number(&w[3])), true, vec![]) }
             ("onsets", count) if w[3] == "in" => {
-                let (found, kicks) = (a.inside(&self.struck(a, "key", "U1")), a.inside(&self.struck(a, "drum", "L1")));
+                let (found, kicks) = (a.inside(&struck("key", "U1")), a.inside(&struck("drum", "L1")));
                 let clear = found.iter().all(|f| kicks.iter().all(|k| (f - k).abs() > 60.0));
                 plain(clear && (found.len() as f32 - number(count)).abs() <= 1.0, format!("{} notes at {found:.0?}, kick at {kicks:.0?}", found.len()))
             }
             (_, count) => {
-                let found = if w.len() > 5 { self.struck(a, &w[6], &w[7]) } else { a.strikes() };
+                let (found, strays) = if w.len() > 5 { (struck(&w[6], &w[7]), against(&w[6], &w[7])) } else { (a.strikes(), a.strikes()) };
                 let (count, gap) = (number(count) as usize, number(&w[4]));
-                told(&found, a.steady(&found, count, gap), a.is_rounds_of(count, gap), vec![])
+                told(&found, a.steady_but_for(&found, &strays, count, gap), a.is_rounds_of(count, gap), vec![])
             }
         }
     }
 
     fn judge(&mut self, line: &str, w: &[String]) {
         if asks_for_strikes(w) && self.recordings.get(&w[0]).and_then(|r| r.last()).is_some_and(|s| !s.silent()) {
-            let Verdict { right, why, reach, also } = self.judge_strikes(w, &self.around[&w[0]]);
+            let (surely, perhaps) = (self.judge_strikes(w, true), self.judge_strikes(w, false));
+            if surely.right != perhaps.right {
+                let at = self.now();
+                self.strikes.push(json!({"line": line, "judged": NOT_KNOWN, "right": null, "also_heard_at": []}));
+                return self.not_known.push(Problem { at, text: format!("{line}: not known: by what is surely it: {}; with what may be it: {}", surely.why, perhaps.why) });
+            }
+            let Verdict { right, why, reach, also } = surely;
             if let Some(reach) = reach { self.strikes.push(json!({"line": line, "judged": reach_in_words(reach), "right": right, "also_heard_at": also})); }
             return self.check(line, right, why);
         }
@@ -400,7 +464,7 @@ impl<'a> Player<'a> {
             ("silent", _) => (s.silent(), format!("{:.0} dB", s.loudness())),
             ("never", _) => (s.peak() < 0.999, format!("peak {:.3}", s.peak())),
             ("all-different", _) => {
-                let near: Vec<String> = (0..all.len()).flat_map(|i| (0..i).map(move |j| (i, j))).filter(|&(i, j)| all[i].far_from(&all[j]) < 1.5).map(|(i, j)| format!("{} and {}", j + 1, i + 1)).collect();
+                let near: Vec<String> = (0..all.len()).flat_map(|i| (0..i).map(move |j| (i, j))).filter(|&(i, j)| all[i].far_from(&all[j]) < 1.5 && all[i].course_apart(&all[j]) < A_COURSE_OF_ITS_OWN_DB).map(|(i, j)| format!("{} and {}", j + 1, i + 1)).collect();
                 (near.is_empty(), format!("alike: {near:?}"))
             }
             ("starts", _) => {
@@ -494,7 +558,7 @@ impl<'a> Player<'a> {
         match (w[0].as_str(), w[1].as_str()) {
             ("jack", "silent") => (self.jack.is_empty(), format!("{:02X?}", &self.jack[..self.jack.len().min(12)])),
             ("jack", "starts") if w.get(2).map_or(false, |x| x == "with") => {
-                let kicks = self.around.get(&w[3]).map(|a| a.inside(&a.strikes_like(&self.known.drums[0]))).unwrap_or_default();
+                let kicks = self.around.get(&w[3]).map(|a| a.inside(&self.struck(&w[3], "drum", "L1", SURELY))).unwrap_or_default();
                 let began = self.began.get(&w[3]).cloned().unwrap_or(0) as f32;
                 let starts: Vec<f32> = self.starts.iter().map(|s| *s as f32 - began).collect();
                 (starts.iter().any(|s| kicks.iter().any(|k| (s - k).abs() <= 15.0)), format!("starts at {starts:.0?}, kick at {kicks:.0?}"))
@@ -682,7 +746,10 @@ impl<'a> Player<'a> {
                     let mut during = vec![];
                     while at < case.lines.len() && case.lines[at].starts_with("during ") { during.push(words(&case.lines[at])); at += 1; }
                     let for_strikes = case.lines[at..].iter().map(|l| words(l)).any(|l| l[0] == w[1] && asks_for_strikes(&l) || l[0] == "jack" && l.get(2).is_some_and(|x| x == "with") && l.get(3) == w.get(1));
-                    self.listen(&w[1], number(&w[2]) as u64, &during, for_strikes);
+                    let turned = case.lines[..at].iter().any(|l| TURNS_THE_SOUND.contains(&words(l)[0].as_str()));
+                    let low_keys_are_drums = !case.lines[..at].iter().any(|l| l.contains(" OUT") || l.contains(" GLOBE") || l.starts_with("down ") && BUTTONS.iter().any(|b| l[5..].trim() == b.0) && at_is_held(&case.lines[..at], l));
+                    let drums = if low_keys_are_drums { drums_asked_for(&case.lines[at..], &w[1]) } else { vec![] };
+                    self.listen(&w[1], number(&w[2]) as u64, &during, for_strikes, turned.then_some(&drums[..]));
                 }
                 "clear" if w.len() > 1 => writes = self.k.writes.len(),
                 "clear" => { self.jack.clear(); self.starts.clear(); self.heard.clear(); }
@@ -760,6 +827,22 @@ struct Verdict { right: bool, why: String, reach: Option<Reach>, also: Vec<f32> 
 
 fn reach_in_words(reach: Reach) -> &'static str {
     match reach { Reach::BothEnds => "past both ends", Reach::EndOnly => "past the end only", Reach::RecordingAlone => "on the recording alone" }
+}
+
+fn at_is_held(before: &[String], down: &str) -> bool {
+    let up = down.replacen("down", "up", 1);
+    before.iter().rposition(|l| l == down) > before.iter().rposition(|l| *l == up)
+}
+
+fn drums_asked_for(lines: &[String], name: &str) -> Vec<String> {
+    let mut keys: Vec<String> = lines.iter().map(|l| words(l)).filter(|w| w[0] == name && asks_for_strikes(w) && w[1] != "repeats").flat_map(|w| {
+        let drum = w.iter().position(|x| x == "drum").and_then(|i| w.get(i + 1)).cloned();
+        let kick = (w.iter().any(|x| x == "at" && w[1] != "onsets" || x == "in" || x == "key")).then(|| "L1".to_string());
+        drum.into_iter().chain(kick)
+    }).collect();
+    keys.sort();
+    keys.dedup();
+    keys
 }
 
 fn asks_for_strikes(w: &[String]) -> bool {
@@ -874,7 +957,7 @@ impl Order<'_> {
     }
 }
 
-struct Outcome { name: String, setup: String, left_out: Option<String>, problems: Vec<Problem>, seen: Vec<PathBuf>, strikes: Vec<Value>, seconds: f64 }
+struct Outcome { name: String, setup: String, left_out: Option<String>, problems: Vec<Problem>, not_known: Vec<Problem>, seen: Vec<PathBuf>, strikes: Vec<Value>, seconds: f64 }
 
 fn renews_what_it_shows(blank: &Known, order: &Order, flash: &[u8]) -> Result<(), String> {
     let mut p = Player::new(blank, &order.build.package, flash, false, order.partners)?;
@@ -919,24 +1002,27 @@ fn forget_the_oldest(folder: &Path) {
 fn known_already(blank: &Known, order: &Order) -> Option<Known> {
     let content = std::fs::read(place_of_what_is_known(order)?).ok()?;
     let (base, mut rest) = content.split_first_chunk::<4>()?;
-    let drums = (0..12).map(|_| Sound::from_bytes(&mut rest)).collect::<Option<Vec<_>>>()?;
+    let drums = heard_twice(&(0..24).map(|_| Sound::from_bytes(&mut rest)).collect::<Option<Vec<_>>>()?);
     rest.is_empty().then(|| Known { shown: blank.shown, drums, base: f32::from_le_bytes(*base), examine: order.examine, battery: order.battery, bootloader: order.bootloader })
 }
+
+fn heard_twice(heard: &[Sound]) -> Vec<Drum> { heard[..12].iter().zip(&heard[12..]).map(|(once, again)| Drum::new(once.clone(), again)).collect() }
 
 fn learnt(blank: Known, order: &Order, flash: &[u8]) -> Result<Known, String> {
     let mut p = Player::new(&blank, &order.build.package, flash, false, order.partners)?;
     p.pass(START);
-    for i in 1..=12 { p.pass(900); p.listen("drum", 500, &[words(&format!("during drum tap L{i}"))], false); }
+    for i in (1..=12).chain(1..=12) { p.pass(900); p.listen("drum", 500, &[words(&format!("during drum tap L{i}"))], false, None); }
     p.pass(900);
-    p.listen("bass", 500, &[words("during bass tap U1 450")], false);
+    p.listen("bass", 500, &[words("during bass tap U1 450")], false, None);
     let base = p.recordings["bass"][0].part(80.0, 450.0).pitch().unwrap_or(32.7);
-    let drums = p.recordings["drum"].clone();
-    keep_what_is_known(order, base, &drums);
+    let heard = p.recordings["drum"].clone();
+    keep_what_is_known(order, base, &heard);
+    let drums = heard_twice(&heard);
     Ok(Known { drums, base, examine: order.examine, battery: order.battery, bootloader: order.bootloader, ..blank })
 }
 
 fn evidence(p: &Player, folder: &Path, label: &str) -> Vec<PathBuf> {
-    let Some(first) = p.problems.first() else { return vec![] };
+    let Some(first) = p.problems.first().or(p.not_known.first()) else { return vec![] };
     let image = folder.join(format!("{label}.png"));
     let sound = folder.join(format!("{label}.wav"));
     let audio = &p.k.m.soc.periph.audio;
@@ -965,21 +1051,27 @@ fn played(case: &Case, setup: &str, known: &Known, flash: &[u8], order: &Order) 
 }
 
 #[derive(Default)]
-struct End { left_out: Option<String>, problems: Vec<Problem>, seen: Vec<PathBuf>, strikes: Vec<Value> }
+struct End { left_out: Option<String>, problems: Vec<Problem>, not_known: Vec<Problem>, seen: Vec<PathBuf>, strikes: Vec<Value> }
+
+fn problems(from: &Value) -> Option<Vec<Problem>> {
+    from.as_array()?.iter().map(|p| Some(Problem { at: p[0].as_u64()?, text: p[1].as_str()?.into() })).collect()
+}
 
 impl End {
     fn broken(why: String) -> End { End { problems: vec![Problem { at: 0, text: why }], ..Default::default() } }
     fn of(self, case: &Case, setup: &str, began: std::time::Instant) -> Outcome {
-        Outcome { name: case.name.clone(), setup: setup.into(), left_out: self.left_out, problems: self.problems, seen: self.seen, strikes: self.strikes, seconds: began.elapsed().as_secs_f64() }
+        Outcome { name: case.name.clone(), setup: setup.into(), left_out: self.left_out, problems: self.problems, not_known: self.not_known, seen: self.seen, strikes: self.strikes, seconds: began.elapsed().as_secs_f64() }
     }
     fn to_text(&self) -> String {
-        json!({"left_out": self.left_out, "problems": self.problems.iter().map(|p| json!([p.at, p.text])).collect::<Vec<_>>(), "seen": self.seen, "strikes": self.strikes}).to_string()
+        let told = |all: &[Problem]| all.iter().map(|p| json!([p.at, p.text])).collect::<Vec<_>>();
+        json!({"left_out": self.left_out, "problems": told(&self.problems), "not_known": told(&self.not_known), "seen": self.seen, "strikes": self.strikes}).to_string()
     }
     fn from_text(text: &str) -> Option<End> {
         let v: Value = serde_json::from_str(text).ok()?;
         Some(End {
             left_out: v["left_out"].as_str().map(String::from),
-            problems: v["problems"].as_array()?.iter().map(|p| Some(Problem { at: p[0].as_u64()?, text: p[1].as_str()?.into() })).collect::<Option<_>>()?,
+            problems: problems(&v["problems"])?,
+            not_known: problems(&v["not_known"])?,
             seen: v["seen"].as_array()?.iter().map(|p| p.as_str().map(PathBuf::from)).collect::<Option<_>>()?,
             strikes: v["strikes"].as_array()?.clone(),
         })
@@ -1015,7 +1107,7 @@ fn judged(mut p: Player, why: Option<Box<dyn std::any::Any + Send>>, order: &Ord
     if let Some(why) = why { let at = p.now(); p.problems.insert(0, Problem { at, text: format!("stopped: {}", crate::reason(why)) }); }
     p.problems.sort_by_key(|x| x.at);
     let seen = evidence(&p, &order.results, label);
-    End { left_out: None, problems: p.problems, seen, strikes: p.strikes }
+    End { left_out: None, problems: p.problems, not_known: p.not_known, seen, strikes: p.strikes }
 }
 
 pub fn run(order: &Order) -> Result<(bool, Value), String> {
@@ -1027,6 +1119,7 @@ pub fn run(order: &Order) -> Result<(bool, Value), String> {
     if order.between.is_some() { order.before_each()?; }
     let flash = Keyboard::on(&order.build.package, None, Setup::default())?.flash();
     let known = known_already(&blank, order).map_or_else(|| { renews_what_it_shows(&blank, order, &flash)?; learnt(blank, order, &flash) }, Ok)?;
+    if !order.quiet { println!("drums that sound twice the same: {}", known.drums.iter().enumerate().map(|(i, d)| format!("L{} {:.3}{}", i + 1, d.alike_again, if d.repeats() { "" } else { " no" })).collect::<Vec<_>>().join(", ")); }
     let (next, outcomes) = (AtomicUsize::new(0), Mutex::new(vec![]));
     std::thread::scope(|scope| for _ in 0..order.players.min(runs.len()) {
         scope.spawn(|| { let mut started = Started::new(); while let Some((case, setup)) = runs.get(next.fetch_add(1, Ordering::Relaxed)) {
@@ -1041,35 +1134,37 @@ pub fn run(order: &Order) -> Result<(bool, Value), String> {
     let left_out = outcomes.iter().filter(|o| o.left_out.is_some()).count();
     if outcomes.len() < runs.len() { return Err(format!("only {} of {} cases were played", outcomes.len(), runs.len())); }
     let wrong = outcomes.iter().filter(|o| !o.problems.is_empty()).count();
-    let broken = outcomes.iter().filter(|o| (!o.problems.is_empty() || o.left_out.is_some()) && order.shelf.must.contains(&o.name)).count();
-    if !order.quiet { println!("{} of {} played right, {left_out} left out; {broken} of those that must pass did not", outcomes.len() - wrong - left_out, outcomes.len()); }
+    let not_known = outcomes.iter().filter(|o| o.problems.is_empty() && !o.not_known.is_empty()).count();
+    let broken = outcomes.iter().filter(|o| (!o.problems.is_empty() || !o.not_known.is_empty() || o.left_out.is_some()) && order.shelf.must.contains(&o.name)).count();
+    if !order.quiet { println!("{} of {} played right, {left_out} left out, {not_known} not known; {broken} of those that must pass did not", outcomes.len() - wrong - left_out - not_known, outcomes.len()); }
     let judged = |reach: Reach| outcomes.iter().flat_map(|o| &o.strikes).filter(|s| s["judged"] == reach_in_words(reach)).count();
     let lines = [Reach::BothEnds, Reach::EndOnly, Reach::RecordingAlone].map(|reach| (reach_in_words(reach), judged(reach)));
     if !order.quiet && lines.iter().any(|l| l.1 > 0) { println!("lines on strikes judged {}", lines.map(|(how, n)| format!("{how}: {n}")).join(", ")); }
     let all = outcomes.iter().map(|o| json!({
-        "case": o.name, "setup": o.setup, "right": o.problems.is_empty() && o.left_out.is_none(), "left_out": o.left_out, "seconds": o.seconds,
+        "case": o.name, "setup": o.setup, "right": o.problems.is_empty() && o.not_known.is_empty() && o.left_out.is_none(), "left_out": o.left_out, "seconds": o.seconds,
         "wrong": o.problems.iter().map(|p| json!({"at_ms": p.at, "what": p.text})).collect::<Vec<_>>(),
+        "not_known": o.not_known.iter().map(|p| json!({"at_ms": p.at, "what": p.text})).collect::<Vec<_>>(),
         "strikes": o.strikes, "evidence": o.seen, "again": again(order, o),
     })).collect::<Vec<_>>();
     let only_ready = order.wanted.iter().any(|w| w == "all" || w == "ready");
     let trouble = order.shelf.trouble_with_ready().filter(|_| only_ready);
     if let Some(why) = trouble.as_ref().filter(|_| !order.quiet) { println!("{why}"); }
     let nothing_played = outcomes.len() == left_out;
-    Ok((if only_ready { broken == 0 && trouble.is_none() } else { wrong == 0 && !nothing_played }, json!({"trouble": trouble, "build": order.build.name, "played": outcomes.len(), "wrong": wrong, "must_but_wrong": broken, "cases": all})))
+    Ok((if only_ready { broken == 0 && trouble.is_none() } else { wrong == 0 && not_known == 0 && !nothing_played }, json!({"trouble": trouble, "build": order.build.name, "played": outcomes.len(), "wrong": wrong, "not_known": not_known, "must_but_wrong": broken, "cases": all})))
 }
 
 fn again(order: &Order, o: &Outcome) -> String { format!("{} run '{}[{}]'", order.again, o.name, o.setup) }
 
 fn tell(o: &Outcome, order: &Order) {
-    let mut text = format!("{} {} [{}] {:.1} s\n", if o.left_out.is_some() { "left" } else if o.problems.is_empty() { "ok  " } else { "FAIL" }, o.name, o.setup, o.seconds);
+    let mut text = format!("{} {} [{}] {:.1} s\n", if o.left_out.is_some() { "left" } else if !o.problems.is_empty() { "FAIL" } else if !o.not_known.is_empty() { "????" } else { "ok  " }, o.name, o.setup, o.seconds);
     if let Some(why) = &o.left_out { text += &format!("       {why}\n"); }
-    for p in &o.problems { text += &format!("       {:>6} ms  {}\n", p.at, p.text); }
+    for p in o.problems.iter().chain(&o.not_known) { text += &format!("       {:>6} ms  {}\n", p.at, p.text); }
     for s in &o.strikes {
         let (judged, also) = (s["judged"].as_str().unwrap_or(""), s["also_heard_at"].as_array().cloned().unwrap_or_default());
         let others = if also.is_empty() { String::new() } else { format!(", also heard in no named place at {:.0?} ms", also.iter().filter_map(Value::as_f64).collect::<Vec<_>>()) };
-        if judged != reach_in_words(Reach::BothEnds) || !others.is_empty() { text += &format!("       {}: judged {judged}{others}\n", s["line"].as_str().unwrap_or("")); }
+        if judged != NOT_KNOWN && judged != reach_in_words(Reach::BothEnds) || !others.is_empty() { text += &format!("       {}: judged {judged}{others}\n", s["line"].as_str().unwrap_or("")); }
     }
     for path in &o.seen { text += &format!("       {}\n", path.display()); }
-    if !o.problems.is_empty() { text += &format!("       again: {}\n", again(order, o)); }
+    if !o.problems.is_empty() || !o.not_known.is_empty() { text += &format!("       again: {}\n", again(order, o)); }
     print!("{text}");
 }

@@ -1,0 +1,36 @@
+name: ears
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['crates/smk37-live/src/hear.rs', 'crates/smk37-live/src/cases.rs', 'crates/smk37-live/cases/ears.case', '.github/workflows/ears.yml']
+concurrency: {group: 'ears-${{ github.ref }}', cancel-in-progress: true}
+defaults: {run: {shell: bash}}
+permissions: {contents: read, actions: read}
+jobs:
+  drums:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env: {GH_TOKEN: '${{ github.token }}'}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ears-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            ears-${{ hashFiles('Cargo.lock') }}-
+            smk37-${{ hashFiles('Cargo.lock') }}-
+      - run: cargo test --release --locked -p smk37-live --lib
+      - run: cargo build --release --locked -p smk37-live --bin smk37
+      - run: |
+          target/release/smk37 fetch --json | tee fetched.json
+          mkdir nothing_else
+          target/release/smk37 "$(jq -r .folder fetched.json)" run crates/smk37-live/cases/ears.case --cases nothing_else --out heard --json > heard.json || true
+          jq -r '.cases[] | "\(.case): \(if .right then "right" elif (.wrong | length) > 0 then "WRONG" else "not known" end)", (.wrong[], .not_known[] | "  \(.at_ms) ms \(.what)")' heard.json
+          jq -e '.wrong == 0 and ([.cases[] | select(.not_known | length > 0) | .case] - ["a-turned-kick-is-heard-or-not-known"] == [])' heard.json
+      - if: '!cancelled()'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: heard, path: heard, retention-days: 7, if-no-files-found: ignore}
