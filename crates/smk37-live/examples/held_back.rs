@@ -9,7 +9,7 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let build = Build::of(Some(&a[1])).unwrap();
     let late = build.symbol("smk_sound").map(|at| at + 4);
-    let mut right = true;
+    let (mut right, mut apart) = (true, 0);
     for (name, strikes, at_us) in [("silence", false, 3_000_000), ("a loud note", true, 2_600_000), ("its tail", true, 0)] {
         for held_us in [0, 400, 1000, 1600, 3000] {
             let mut k = Keyboard::on(&build.package, None, Setup::default()).unwrap();
@@ -32,8 +32,11 @@ fn main() {
             let found = k.starved() - missed;
             let words: Vec<String> = k.m.soc.converter.misses[seen..].iter().map(|m| format!("{} of {} words", m.old_words, m.words)).collect();
             right &= (found > 0) == (held_us > 725) || held_us == 400;
-            println!("{name} (loudest {loudest}), held for {held_us} us: {found} missed {words:?}, the firmware counts {:?}", late.map(|at| k.word(at) - own.unwrap()));
+            let counted = late.map(|at| k.word(at) - own.unwrap());
+            apart += counted.is_some_and(|c| (c > 0) != (found > 0)) as u32;
+            println!("{name} (loudest {loudest}), held for {held_us} us: {found} missed {words:?}, the firmware counts {:?}", counted);
         }
     }
+    println!("holds in which the firmware's counter and the stores disagree about whether anything was late: {apart}");
     println!("{}", if right { "right" } else { "WRONG" });
 }
