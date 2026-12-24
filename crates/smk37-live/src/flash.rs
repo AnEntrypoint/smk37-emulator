@@ -30,7 +30,6 @@ const ANOTHER_OWNER: (usize, &[u8]) = (0xC2000, b"FELU");
 const CALIBRATED: &[u8] = b"trimdat\0";
 const WHEELS_OF_THIS_KEYBOARD: Span = 0xC2060..0xC2086;
 const SETS_OF_OURS: Span = 0xEB000..0xF4000;
-const STORES_SETS: &str = "store_writer";
 const COPY_HEAD: usize = 16;
 const COPY_SPAN: Span = CALIBRATION_COPY..CALIBRATION_COPY + COPY_HEAD + 0x22C;
 const RESTORED: Span = 0x4000..FLASH;
@@ -246,7 +245,7 @@ impl Installed {
 
 fn has(flash: &[u8], at: usize, what: &[u8]) -> bool { flash[at..at + what.len()] == *what }
 
-struct Bench { setup: Setup, another_bootloader: &'static [u8], ours_is_our_own: bool, ours_stores_sets: bool, all: [Named; 4], lived_in: Vec<u8> }
+struct Bench { setup: Setup, another_bootloader: &'static [u8], ours_is_our_own: bool, all: [Named; 4], lived_in: Vec<u8> }
 
 fn give_it_wheels_of_its_own(flash: &mut [u8]) {
     for (i, value) in flash[WHEELS_OF_THIS_KEYBOARD].iter_mut().enumerate() { *value = value.wrapping_add(1 + i as u8 % 5); }
@@ -335,7 +334,7 @@ impl Bench {
     }
 
     fn stores_a_set(&self, flash: &[u8], foreign: bool, part: &mut Part) -> Result<Vec<u8>, String> {
-        if !self.ours_stores_sets { part.fact("a_set_of_ours", "this build stores none"); return Ok(flash.to_vec()); }
+        if !self.ours_is_our_own { part.fact("a_set_of_ours", "not our own build, none is stored"); return Ok(flash.to_vec()); }
         let mut k = Keyboard::on(&self.all[OURS].package, Some(flash), self.setup_with(foreign))?;
         started(&mut k, STARTED_AFTER_MS)?;
         k.act(Action::Enc { enc: 0, clicks: 5 });
@@ -418,6 +417,18 @@ impl Bench {
         end == Ok(Served::Finished) && now[..STAGED.start] == done.after[..STAGED.start] && now[STAGED.end..] == done.after[STAGED.end..]
     }
 
+    fn restores(&self, home: &[u8], running: &[u8], foreign: bool, part: &mut Part) -> Result<(), String> {
+        part.fact("the_restore", "the backup from 0x4000 on laid into the flash in one piece; no restore script is played");
+        let mut restored = running.to_vec();
+        restored[RESTORED].copy_from_slice(&home[RESTORED]);
+        for start in ["first start after the restore", "second start after the restore"] {
+            restored = self.boots(start, STOCK, &restored, foreign, part)?;
+            let other = not_back(home, &restored);
+            part.expect(format!("{start}: bootloader, pairing, calibration, wheels, data and sounds are as before {}", sectors(other.clone())), other.is_empty());
+        }
+        Ok(())
+    }
+
     fn begin(&self, foreign: bool) -> Beginning {
         let mut b = Beginning { part: Part::new(format!("V016 to ours and restored, {}", bootloader(foreign))), installed: None, running: None };
         let end = self.begun(foreign, &mut b);
@@ -432,10 +443,8 @@ impl Bench {
         b.installed = self.install(STOCK, &settled, OURS, foreign, &mut b.part)?;
         let new = &b.installed.as_ref().ok_or("ours is refused")?.after;
         let running = self.boots("ours", OURS, new, foreign, &mut b.part)?;
-        let mut restored = settled.clone();
-        restored[BOOTLOADER].copy_from_slice(&running[BOOTLOADER]);
-        let after = self.boots("V016 restored in download mode", STOCK, &restored, foreign, &mut b.part)?;
-        b.part.expect("the restore keeps the bootloader and brings the calibration back", after[BOOTLOADER] == running[BOOTLOADER] && after[CALIBRATION_RECORD] == settled[CALIBRATION_RECORD]);
+        let running = self.stores_a_set(&running, foreign, &mut b.part)?;
+        self.restores(&settled, &running, foreign, &mut b.part)?;
         b.running = Some(running);
         Ok(())
     }
@@ -521,14 +530,7 @@ impl Bench {
                 Err(why) => part.fact("without_a_restore", why),
             }
 
-            part.fact("the_restore", "the backup from 0x4000 on laid into the flash in one piece; no restore script is played");
-            let mut restored = running;
-            restored[RESTORED].copy_from_slice(&home[RESTORED]);
-            for start in ["first start after the restore", "second start after the restore"] {
-                restored = self.boots(start, STOCK, &restored, d.foreign, &mut part)?;
-                let other = not_back(&home, &restored);
-                part.expect(format!("{start}: bootloader, pairing, calibration, wheels, data and sounds are as before {}", sectors(other.clone())), other.is_empty());
-            }
+            self.restores(&home, &running, d.foreign, &mut part)?;
             Ok::<(), String>(())
         })();
         part.ends(end);
@@ -583,7 +585,7 @@ fn installs(order: &Order, folder: &str) -> Result<Vec<Part>, String> {
     if folder != KEPT_HERE && !Path::new(folder).is_dir() { return Err(format!("{folder} is not a folder; --against {KEPT_HERE} takes the tool's own copies")); }
     let kept = |name, original: &Original| Ok::<_, String>(Named { name, package: package_from(folder, original)? });
     let another_bootloader = match order.setup.bootloader { Some(given) => given, None => bootloader_from(KEPT_HERE)?.leak() };
-    let mut bench = Bench { another_bootloader, ours_is_our_own: !order.build.symbols.is_empty(), ours_stores_sets: format!("{:?}", order.build.symbols).contains(STORES_SETS), setup: Setup { chip: Some(CHIP_EVERY_FIRMWARE_KNOWS), ..order.setup }, lived_in: vec![], all: [Named { name: "ours", package: order.build.package.clone() }, kept("V016", &V016)?, kept("SMK-dee", &DEE)?, kept("Melodee", &MELODEE)?] };
+    let mut bench = Bench { another_bootloader, ours_is_our_own: !order.build.symbols.is_empty(), setup: Setup { chip: Some(CHIP_EVERY_FIRMWARE_KNOWS), ..order.setup }, lived_in: vec![], all: [Named { name: "ours", package: order.build.package.clone() }, kept("V016", &V016)?, kept("SMK-dee", &DEE)?, kept("Melodee", &MELODEE)?] };
     for (which, named) in bench.all.iter().enumerate() { bench.fresh(which).map_err(|why| format!("{}: {why}", named.name))?; }
     let (lived_in, first) = bench.after_a_first_start_of_v016()?;
     bench.lived_in = lived_in;
