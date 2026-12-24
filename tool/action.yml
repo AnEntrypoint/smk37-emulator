@@ -9,7 +9,7 @@ runs:
       run: |
         source=$(cd "$HERE/.." && pwd)
         echo "source=$source" >> "$GITHUB_OUTPUT"
-        echo "version=$(cd "$source" && cat Cargo.lock $(find crates/fm1-core crates/fm1-isa crates/fm1-soc crates/smk37-live isa -type f | sort) | sha256sum | cut -c1-20)" >> "$GITHUB_OUTPUT"
+        echo "version=$(sh "$source/tool/version.sh" "$source")" >> "$GITHUB_OUTPUT"
         mkdir -p "$HOME/smk37-tool" && echo "$HOME/smk37-tool" >> "$GITHUB_PATH"
     - id: kept
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
@@ -18,7 +18,12 @@ runs:
         key: smk37-tool-${{ runner.os }}-${{ steps.place.outputs.version }}
     - if: steps.kept.outputs.cache-hit != 'true'
       shell: bash
-      env: {SOURCE: '${{ steps.place.outputs.source }}'}
+      env: {SOURCE: '${{ steps.place.outputs.source }}', VERSION: '${{ steps.place.outputs.version }}'}
       run: |
+        ready=https://github.com/AnEntrypoint/smk37-emulator/releases/download/tool/smk37-$VERSION.xz
+        if curl -fsSL --retry 2 -o "$RUNNER_TEMP/smk37.xz" "$ready" && xz -dc "$RUNNER_TEMP/smk37.xz" > "$HOME/smk37-tool/smk37"; then
+          chmod +x "$HOME/smk37-tool/smk37"
+          exit 0
+        fi
         cargo build --release --locked -p smk37-live --manifest-path "$SOURCE/Cargo.toml" --target-dir "$RUNNER_TEMP/smk37-target"
         cp "$RUNNER_TEMP/smk37-target/release/smk37" "$HOME/smk37-tool/"

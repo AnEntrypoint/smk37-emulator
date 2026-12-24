@@ -4,9 +4,14 @@ Runs the firmware packages of the M-VAVE SMK-37 Elite unchanged, connects to a r
 the machine on which our own firmware (the [SMK-420](https://github.com/AnEntrypoint/SMK-420), on Melodee) is
 proven before anybody flashes it. The Pro and the MKE-P37 are the same keyboard under other names.
 
-    cargo build --release -p smk37-live
-    target/release/smk37 play package.fwsc --modules modules.bin      # a page to play it, on 127.0.0.1:8037
-    target/release/smk37 probe package.fwsc --modules modules.bin     # does its Bluetooth link hold?
+The finished tool for Linux on x86-64 (glibc 2.35 or newer), built by Actions from the newest main:
+
+    curl -fL https://github.com/AnEntrypoint/smk37-emulator/releases/download/tool/smk37-x86_64.xz | xz -d > smk37 && chmod +x smk37
+    ./smk37 package.fwsc play
+    ./smk37 package.fwsc run ready --cases cases
+    ./smk37 help
+
+In a workflow: `uses: AnEntrypoint/smk37-emulator/tool@main` puts it on the path without a build.
 
 - [docs/ACCURACY.md](docs/ACCURACY.md): every part, the evidence for it, how sure it is, what remains
 - [docs/HANDOVER.md](docs/HANDOVER.md): state and next steps

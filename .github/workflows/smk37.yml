@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['crates/fm1-core/**', 'crates/fm1-isa/**', 'crates/fm1-soc/**', 'crates/smk37-live/**', 'Cargo.lock', '.github/workflows/smk37.yml']
+    paths: ['crates/fm1-core/**', 'crates/fm1-isa/**', 'crates/fm1-soc/**', 'crates/smk37-live/**', 'isa/**', 'tool/**', 'Cargo.lock', '.github/workflows/smk37.yml']
 concurrency: {group: smk37, cancel-in-progress: true}
 permissions: {contents: read}
 jobs:
@@ -30,3 +30,25 @@ jobs:
           name: smk37-x86_64
           path: target/release/smk37
           retention-days: 90
+  release:
+    if: github.ref == 'refs/heads/main'
+    needs: tool
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {contents: write}
+    env: {GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}'}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: smk37-x86_64, path: built}
+      - run: |
+          set -o pipefail
+          version=$(sh tool/version.sh .)
+          mkdir out
+          xz -9 -c built/smk37 > "out/smk37-$version.xz"
+          cp "out/smk37-$version.xz" out/smk37-x86_64.xz
+          cp LICENSE out/LICENSE
+          (cd out && sha256sum smk37-*.xz > SHA256SUMS)
+          gh release view tool > /dev/null 2>&1 || gh release create tool --prerelease --title "smk37, the newest build" --notes "The command-line tool of this repository for Linux on x86-64, renewed with every change on main. MIT, see LICENSE."
+          gh release upload tool out/* --clobber
+          gh release view tool --json assets --jq '[.assets[] | select(.name | test("^smk37-[0-9a-f]{20}\\.xz$"))] | sort_by(.createdAt) | reverse | .[10:][].name' | while read -r old; do gh release delete-asset tool "$old" --yes; done

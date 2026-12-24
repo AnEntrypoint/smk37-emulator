@@ -19,10 +19,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with: {repository: AnEntrypoint/mc-420, path: mc-420, fetch-depth: 0, filter: 'blob:none'}
       - uses: AnEntrypoint/smk37-emulator@main
+      - uses: AnEntrypoint/smk37-emulator/tool@main
       - run: |
-          cargo build --release --locked -p smk37-live --manifest-path ../smk37-emulator/Cargo.toml --target-dir "$RUNNER_TEMP/target"
           mkdir -p meeting
-          cp "$RUNNER_TEMP/target/release/smk37" meeting/
+          cp ~/smk37-tool/smk37 meeting/
       - if: inputs.artifact != ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with: {name: '${{ inputs.artifact }}', path: meeting}
