@@ -57,6 +57,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         way: ['', '--erase-ms 300']
     steps:
@@ -90,6 +91,7 @@ jobs:
     permissions: {contents: read, actions: read}
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         way: ${{ fromJSON(inputs.ways || '["", "--erase-ms 300"]') }}
     env: {GH_TOKEN: '${{ github.token }}', FIRMWARE: '${{ inputs.firmware }}'}
@@ -101,7 +103,7 @@ jobs:
           [ -n "$FIRMWARE" ] || FIRMWARE=$("$RUNNER_TEMP/smk37" fetch --json | tee /dev/stderr | jq -r .folder)
           "$RUNNER_TEMP/smk37" "$FIRMWARE" flash --against shelf --cuts 3 ${{ matrix.way }}
   delay:
-    needs: build
+    needs: [build, time]
     if: ${{ !inputs.only_ours }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
