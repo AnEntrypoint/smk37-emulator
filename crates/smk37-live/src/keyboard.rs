@@ -96,6 +96,7 @@ pub struct Keyboard {
     examined_package: bool,
     checks_from_us: Option<u64>,
     starts_through_the_bootloader: Option<u32>,
+    pub download_mode_from_us: Option<u64>,
 }
 
 impl Drop for Keyboard {
@@ -105,7 +106,7 @@ impl Drop for Keyboard {
 impl Keyboard {
     fn around(m: Machine) -> Keyboard {
         let (flash_operations, flash_was, flash_seen) = (m.soc.flash.ops, m.soc.flash.mem.clone(), m.soc.flash.revision);
-        Keyboard { m, heard: vec![], jack_heard: vec![], radio_heard: vec![], writes: vec![], touched: BTreeSet::new(), usb_empty_at: vec![], sound_from: 0, guarded: vec![], flash_seen, flash_operations, flash_was, examine: None, examined_package: false, checks_from_us: None, starts_through_the_bootloader: None }
+        Keyboard { m, heard: vec![], jack_heard: vec![], radio_heard: vec![], writes: vec![], touched: BTreeSet::new(), usb_empty_at: vec![], sound_from: 0, guarded: vec![], flash_seen, flash_operations, flash_was, examine: None, examined_package: false, checks_from_us: None, starts_through_the_bootloader: None, download_mode_from_us: None }
     }
 
     pub fn on(package: &[u8], flash: Option<&[u8]>, setup: Setup) -> Result<Keyboard, String> {
@@ -179,8 +180,13 @@ impl Keyboard {
 
     fn leave_the_rom(&mut self) -> Result<(), String> {
         let Some(starts) = self.starts_through_the_bootloader else { return Ok(()) };
+        boot::answer_a_read_of_the_bootloader(&mut self.m);
         if starts > self.m.soc.resets || !boot::rom_waits(&self.m) { return Ok(()); }
         self.starts_through_the_bootloader = Some(self.m.soc.resets + 1);
+        if starts > 0 && boot::download_mode_is_asked_for(&mut self.m) {
+            self.download_mode_from_us = Some(self.microseconds());
+            return Ok(());
+        }
         boot::start(&mut self.m).map_err(|why| format!("the ROM starts nothing at {} us: {why}", self.microseconds()))
     }
     pub fn has_its_own_bootloader(&self) -> bool { self.starts_through_the_bootloader.is_some() }

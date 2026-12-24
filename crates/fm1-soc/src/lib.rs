@@ -73,6 +73,11 @@ pub struct UnknownAccess {
     pub value: u32,
 }
 
+const CIPHER_CONTROL: u32 = 0x13000;
+const CIPHER_KEY: u32 = 0x13004;
+const CIPHER_ADDRESS: u32 = 0x13008;
+const CIPHER_DECIPHERS_SPI0: u32 = 0x3;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Region {
     Xip,
@@ -83,6 +88,7 @@ enum Region {
     Clk,
     Timer,
     Spi0,
+    CipherOfSpi0,
     Spi1,
     Usb,
     Uart1,
@@ -183,6 +189,7 @@ const fn sfr_region(a: u32) -> Region {
         0x10000..=0x1001f | 0x100c0..=0x100c7 => Region::Clk,
         0x10400..=0x1091f => Region::Timer,
         0x11c00..=0x11c1f => Region::Spi0,
+        0x13000..=0x1300f => Region::CipherOfSpi0,
         0x11d00..=0x11d1f => Region::Spi1,
         0x11e00..=0x11e1f => Region::Spi2,
         0x11800..=0x1183f => Region::Usb,
@@ -697,9 +704,14 @@ impl Soc {
 
     fn flash_transfer(&mut self) {
         let Some(due) = self.flash.transfer_due.take() else { return };
+        let mut cipher = (self.sfr_get(CIPHER_CONTROL) & CIPHER_DECIPHERS_SPI0 == CIPHER_DECIPHERS_SPI0).then(|| self.sfr_get(CIPHER_KEY) as u16 ^ (self.sfr_get(CIPHER_ADDRESS) >> 2) as u16);
         for at in due.at..due.at.saturating_add(due.bytes) {
             if due.receives {
-                let byte = self.flash.transfer(0xff);
+                let mut byte = self.flash.transfer(0xff);
+                if let Some(state) = &mut cipher {
+                    byte ^= *state as u8;
+                    *state = (*state << 1) ^ if *state & 0x8000 != 0 { 0x1021 } else { 0 };
+                }
                 self.write8(at, byte);
             } else {
                 let byte = self.read8(at);
@@ -750,7 +762,7 @@ impl Soc {
             Region::Usb => self.usb.pure(addr),
             Region::Irqc | Region::Iomap | Region::Clk | Region::Ana | Region::Dbg | Region::Guard => true,
             Region::Bt => !self.radio.on,
-            Region::Spi2 | Region::Crc | Region::P33 | Region::Alnk | Region::Uart1 | Region::Sfcenc => true,
+            Region::Spi2 | Region::Crc | Region::P33 | Region::Alnk | Region::Uart1 | Region::Sfcenc | Region::CipherOfSpi0 => true,
             // the tick counter's word counts the clock
             Region::Irqc2 => addr != 0x1eef0f0,
             // the timers' control and period words; the counters count the clock, and other
@@ -1531,6 +1543,7 @@ impl Soc {
             // goes to the console (the emulator's own channel) and is not read back
             Region::Dbg => if addr == 0x1eee244 { self.dbg_cause } else { self.sfr_get(addr) },
             Region::Guard => self.sfr_get(addr),
+            Region::CipherOfSpi0 => self.sfr_get(addr),
             Region::Crc => if addr == 0x13504 { self.crc as u32 } else { 0 },
             // JL_RAND (0x13B00 R64L, 0x13B04 R64H): a new number at every read, from a fixed
             // seed so runs repeat. Read as 0 it hung the stock firmware ~8 s after boot: a
@@ -1633,6 +1646,7 @@ impl Soc {
                     self.sfr_set(addr, value);
                 }
             }
+            Region::CipherOfSpi0 => self.sfr_set(addr, value),
             Region::Spi0 => {
                 self.flash.now = self.periph.cycles;
                 self.flash.write(addr, value);
@@ -1921,6 +1935,7 @@ mod tests {
             0x10000..=0x1001f | 0x100c0..=0x100c7 => Region::Clk,
             0x10400..=0x1091f => Region::Timer,
             0x11c00..=0x11c1f => Region::Spi0,
+            0x13000..=0x1300f => Region::CipherOfSpi0,
             0x11d00..=0x11d1f => Region::Spi1,
             0x11e00..=0x11e1f => Region::Spi2,
             0x11800..=0x1183f => Region::Usb,

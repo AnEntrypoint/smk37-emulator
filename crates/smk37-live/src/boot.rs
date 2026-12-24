@@ -15,11 +15,16 @@ const HOME: u32 = 0x01C0_2000;
 const DESCRIPTOR: u32 = 0x01C0_1F00;
 const ROM_WAITS: u32 = DESCRIPTOR + 16;
 const DEVICE_PARAMETERS: u32 = DESCRIPTOR + 20;
-const NO_CALLBACK: u32 = 0;
+const ROM_READS: u32 = DESCRIPTOR + 18;
+const READ_MODE: u32 = DEVICE_PARAMETERS + 1;
+const READS_A_RECORD: u8 = 1;
 const ONLINE: u32 = 1;
 const GOTO_ITSELF: [u8; 2] = [0xF7, 0x9F];
 const BOOT_PARAMS_BYTES: u32 = 0x80;
 const FLASH_WINDOW_DECIPHERS: u32 = 0x40300;
+const STACK_OF_THE_ROM: u32 = DESCRIPTOR;
+const REQUEST_TO_THE_ROM: u32 = 0x01C7_FD80;
+const DOWNLOAD_MODE: &[u8] = b"usb_update_mode\0";
 
 fn half(from: &[u8]) -> u16 { u16::from_le_bytes([from[0], from[1]]) }
 fn word(from: &[u8]) -> u32 { u32::from_le_bytes([from[0], from[1], from[2], from[3]]) }
@@ -108,14 +113,27 @@ pub fn install(m: &mut Machine, container: &[u8]) -> Result<(), String> {
     m.soc.write32(FLASH_WINDOW_DECIPHERS, 0);
     m.soc.restore_sector(0, &flash);
     for at in 0..BOOT_PARAMS_BYTES { m.soc.write8(BOOT_PARAMS + at, 0); }
-    for (at, value) in (DESCRIPTOR..).step_by(4).zip([DEVICE_PARAMETERS, 0, ONLINE, NO_CALLBACK]) { m.soc.write32(at, value); }
-    for (at, byte) in (ROM_WAITS..).zip(GOTO_ITSELF) { m.soc.write8(at, byte); }
+    for (at, value) in (DESCRIPTOR..).step_by(4).zip([DEVICE_PARAMETERS, 0, ONLINE, ROM_READS]) { m.soc.write32(at, value); }
+    for (at, byte) in [ROM_WAITS, ROM_READS].into_iter().flat_map(|from| (from..).zip(GOTO_ITSELF)) { m.soc.write8(at, byte); }
     m.soc.write32(DEVICE_PARAMETERS, 0);
     load(m)?;
     m.cpu.regs[0] = DESCRIPTOR;
+    m.cpu.sp = STACK_OF_THE_ROM;
     m.cpu.user = false;
     m.cpu.pc = ROM_WAITS;
     Ok(())
+}
+
+pub fn download_mode_is_asked_for(m: &mut Machine) -> bool { (REQUEST_TO_THE_ROM..).zip(DOWNLOAD_MODE).all(|(at, byte)| m.soc.read8(at) == *byte) }
+
+pub fn answer_a_read_of_the_bootloader(m: &mut Machine) {
+    if m.cpu.pc != ROM_READS { return; }
+    let [_, to, from, length] = [0, 1, 2, 3].map(|r| m.cpu.regs[r]);
+    let mut bytes: Vec<u8> = m.soc.flash.mem.iter().skip(from as usize).take(length as usize).copied().collect();
+    if m.soc.read8(READ_MODE) == READS_A_RECORD { unmask(&mut bytes, KEY_OF_THE_BOOT_AREA); }
+    for (at, byte) in (to..).zip(bytes) { m.soc.write8(at, byte); }
+    m.cpu.regs[0] = length;
+    m.cpu.pc = m.cpu.rets;
 }
 
 pub fn rom_waits(m: &Machine) -> bool { m.cpu.pc == ROM_WAITS }
