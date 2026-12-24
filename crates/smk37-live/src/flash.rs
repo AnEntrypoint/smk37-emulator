@@ -261,6 +261,9 @@ const COPY_LEFT: &str = "ours leaves 0xFF000 to 0xFFFFF as it was";
 const IN_ORDER: &str = "first the place of the update loader, then the mark at 0x91000 erased, then the rest, 0x4000 erased and written last";
 const OPENS_BY_ITSELF: &str = "download mode opens by itself after the cut";
 const CUTS_IN_THE_REST: usize = 20;
+const CUTS_IN_THE_FIRST_RUN: usize = 8;
+const RECOVERY_ON_USB: &str = " Update\"";
+const KEPT_BY_M_FLASHER: [(&str, Span); 3] = [("bootloader", BOOTLOADER), ("pairing", 0xC0000..0xC1000), ("calibration", 0xC1000..0xC2000)];
 const SECTORS_BEHIND_OUR_CODE: usize = 10;
 const A_LOOK_MS: u64 = 100;
 const KEPT_ON_THE_WAY: [(&str, Span); 6] = [("bootloader", BOOTLOADER), ("settings", SETTINGS_OF_THE_MAKER.start..STAGED.start), ("pairing", 0xC0000..0xC1000), ("calibration", 0xC1000..0xC2000), ("wheels", WHEELS_OF_THIS_KEYBOARD), ("mark", FIRST_STARTED_MARK)];
@@ -341,6 +344,21 @@ fn restoring(home: &[u8], now: &[u8]) -> Vec<Laid> {
     let (loader, rest): (Vec<usize>, Vec<usize>) = differ.into_iter().filter(|at| *at != first && *at != mark).partition(|at| STAGED.contains(at));
     let from_home = |at: usize| sector_of(home, at);
     already_v016.into_iter().chain(loader.into_iter().map(from_home)).chain([erased(mark), from_home(mark)]).chain(rest.into_iter().map(from_home)).chain([erased(first), from_home(first)]).collect()
+}
+
+fn contiguous(sectors: &[usize]) -> Vec<Vec<usize>> {
+    let mut runs: Vec<Vec<usize>> = vec![];
+    for &at in sectors {
+        match runs.last_mut() {
+            Some(run) if run.last().is_some_and(|last| last + SECTOR == at) => run.push(at),
+            _ => runs.push(vec![at]),
+        }
+    }
+    runs
+}
+
+fn as_m_flasher_restores(home: &[u8], now: &[u8]) -> Vec<Laid> {
+    contiguous(&unlike(&RESTORED, home, now)).into_iter().flat_map(|run| run.iter().map(|&at| erased(at)).chain(run.iter().map(|&at| sector_of(home, at))).collect::<Vec<_>>()).collect()
 }
 
 fn with_0x4000_erased_first(home: &[u8], now: &[u8]) -> Vec<Laid> {
@@ -641,7 +659,7 @@ impl Bench {
             let place = if RAM_OF_A_BOOTLOADER.contains(&pc) { "in the bootloader" } else { "outside the bootloader" };
             let told = match (halted, k.download_mode_from_us, k.m.soc.usb.product()) {
                 (Some(why), _, _) => format!("{HALTS}: {why}"),
-                (_, Some(at_us), _) => format!("download mode, asked for {} ms after power came", at_us / 1000),
+                (_, Some(at_us), _) => format!("download mode, asked for {} ms after power came, {} pixels lit", at_us / 1000, picture::screen_rgb(&k).chunks(3).filter(|p| p.iter().any(|c| *c > 0)).count()),
                 (_, _, Some(name)) if !answers.is_empty() => format!("{RUNS} as \"{name}\" and answers {}", answers.join(" ")),
                 (_, _, Some(name)) => format!("waits on USB as \"{name}\", {place}"),
                 _ => format!("waits, silent on USB, {place}, pc {pc:#010x}, {} resets", k.m.soc.resets),
@@ -691,9 +709,49 @@ impl Bench {
         let end = self.where_it_ends(&after_steps(running, &left[..behind.min(left.len())]), starts_with);
         part.expect(format!("planted: the erase of the mark left out, cut after {SECTORS_BEHIND_OUR_CODE} sectors behind our code, fails \"{OPENS_BY_ITSELF}\": {}", end.told), !end.opens);
         part.starts.push(json!({"cut": "the erase of the mark left out", "it": end.told}));
+        if foreign { self.cut_while_m_flasher_restores(home, running, &v016, &mut part); }
         let starts = std::mem::take(&mut part.starts);
         part.fact("starts", starts);
         part
+    }
+
+    fn cut_while_m_flasher_restores(&self, home: &[u8], running: &[u8], v016: &End, part: &mut Part) {
+        let start = self.where_it_ends(running, self.another_bootloader).left;
+        let steps = as_m_flasher_restores(home, &start);
+        let judge = |name: String, half: Vec<u8>, part: &mut Part| {
+            let end = self.where_it_ends(&half, self.another_bootloader);
+            if half[BODY] == home[BODY] {
+                part.expect(format!("m-flasher cut {name}, V016 starts: {}", end.told), end.answers == v016.answers);
+            } else {
+                part.expect(format!("m-flasher cut {name}, nothing half restored runs: {}", end.told), end.answers.is_empty());
+                part.expect(format!("m-flasher cut {name}, a way in is left: {}", end.told), end.opens || end.told.contains(RECOVERY_ON_USB));
+            }
+            for (what, span) in KEPT_BY_M_FLASHER {
+                let lost = unlike(&span, home, &end.left);
+                part.expect(format!("m-flasher cut {name}, {what} as before {}", sectors(lost.clone())), lost.is_empty());
+            }
+            part.starts.push(json!({"cut": format!("m-flasher, {name}"), "it": end.told}));
+        };
+        let mut done = 0;
+        for (number, run) in contiguous(&unlike(&RESTORED, home, &start)).into_iter().enumerate() {
+            let length = run.len();
+            let mut cuts = vec![(done + length, "erased".to_string())];
+            if number == 0 {
+                cuts.push((done + length + 1, "with 0x4000 written and the rest blank".into()));
+                cuts.extend((1..CUTS_IN_THE_FIRST_RUN).map(|i| {
+                    let written = length * i / CUTS_IN_THE_FIRST_RUN;
+                    (done + length + written, format!("after {written} of {length} sectors"))
+                }));
+            }
+            for (after, what) in cuts { judge(format!("in the run from {:#07x}, {what}", run[0]), after_steps(&start, &steps[..after]), part); }
+            done += 2 * length;
+        }
+        let mut lost_mark = after_steps(&start, &steps.iter().take_while(|s| s.0 < CALIBRATION_COPY).cloned().collect::<Vec<_>>());
+        lay(&mut lost_mark, &[erased(FIRST_STARTED.start)]);
+        judge("with the whole application back and 0xEA000 blank".into(), lost_mark.clone(), part);
+        lay(&mut lost_mark, &[erased(CALIBRATION_COPY)]);
+        let end = self.where_it_ends(&lost_mark, self.another_bootloader);
+        part.expect(format!("planted: 0xEA000 and the copy at 0xFF000 both blank, loses the calibration: {}", end.told), !unlike(&CALIBRATION_RECORD, home, &end.left).is_empty());
     }
 
     fn begin(&self, foreign: bool) -> Beginning {
