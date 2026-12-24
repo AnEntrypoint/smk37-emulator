@@ -130,7 +130,7 @@ impl Ears<'_> {
         let unit = MEASURES.iter().find(|m| m.0 == w[1]).map_or("", |m| m.1);
         let cut = |s: &Sound| if from > 0.0 { s.part(from, 1e9) } else { s.clone() };
         let of = |name: &String| self.recordings.get(name).and_then(|r| r.last()).and_then(|s| cut(s).measure(&w[1], &self.sides.get(name).map(cut).unwrap_or_default()));
-        let (Some(now), Some(then)) = (of(&w[0]), of(&w[3])) else { return (false, format!("{:?} against {:?}: one of them cannot be measured", of(&w[0]), of(&w[3]))) };
+        let (Some(now), Some(then)) = (of(&w[0]), of(&w[3])) else { let told = |of: Option<f32>| of.map_or("silent or without a clear value".into(), |v| format!("{v:.2} {unit}")); return (false, format!("{} against {}", told(of(&w[0])), told(of(&w[3])))) };
         let bound = |word: &str| w.iter().position(|x| x == word).and_then(|i| w.get(i + 1)).map(|x| number(x));
         let by = if w[2] == "under" { then - now } else { now - then };
         let right = match w[2].as_str() {

@@ -12,7 +12,8 @@ const FLAT_ABOVE: f32 = 0.05;
 const CREST: f32 = 2.5 / 32768.0;
 const LOUD_AROUND_DB: f32 = -50.0;
 const AROUND_A_GAP: usize = 441;
-const DEEP_HZ: f32 = 110.0;
+const DEEP_HZ: f32 = 90.0;
+const A_CREST_STEPS: i32 = 3;
 const DEEP_SECTIONS: usize = 6;
 const DEEP_COUNTS_DB: f32 = -25.0;
 const SIDE_AT_MOST_DB: f32 = -20.0;
@@ -71,8 +72,9 @@ fn gaps(stereo: &[i16]) -> (Vec<usize>, Vec<usize>) {
         found
     };
     let still = long(&|i| frame(i) == frame(i - 1), 1);
+    let broken = |&&(from, run): &&(usize, usize)| [(from - 1, from - 2), (from + run - 1, from + run)].into_iter().any(|(a, b)| { let (a, b) = (frame(a), frame(b)); (a.0 as i32 - b.0 as i32).abs().max((a.1 as i32 - b.1 as i32).abs()) > A_CREST_STEPS });
     let again = long(&|i| frame(i) == frame(i - 2 * BLOCK), 2 * BLOCK).into_iter().filter(|&(from, run)| run < 4 * BLOCK && loud(from, from + run));
-    (still.iter().map(|g| g.0).collect(), again.map(|g| g.0).collect())
+    (still.iter().filter(broken).map(|g| g.0).collect(), again.map(|g| g.0).collect())
 }
 
 fn deep(of: &[f32]) -> Vec<f32> {
@@ -152,6 +154,15 @@ mod tests {
         again[2 * 20000..2 * 20032].copy_from_slice(&old);
         assert!(kinds(&again).contains(&"block again"), "{:?}", kinds(&again));
         assert!(!kinds(&silent).contains(&"block again"));
+        for hz in [30.0, 49.0, 70.0] {
+            let slow = |t: f32| 0.008 * (TAU * hz * t).sin();
+            assert_eq!(kinds(&drawn(slow, slow)), Vec::<&str>::new(), "{hz}");
+            let mut held = drawn(slow, slow);
+            let first = 2 * (RATE / hz * 20.0) as usize;
+            let kept = held[first];
+            held[first..first + 2 * 64].fill(kept);
+            assert!(kinds(&held).contains(&"dropout"), "{hz}");
+        }
         let ends = drawn(|t| if t < 0.5 { tone(t) } else { 0.0 }, |t| if t < 0.5 { tone(t) } else { 0.0 });
         assert!(!kinds(&ends).contains(&"dropout"));
     }
@@ -169,6 +180,10 @@ mod tests {
         assert_eq!(kinds(&drawn(low, |t| -low(t))), ["wide low end"]);
         assert_eq!(kinds(&drawn(low, |t| 0.5 * low(t))), ["wide low end"]);
         assert_eq!(kinds(&drawn(low, |t| 0.95 * low(t))), Vec::<&str>::new());
+        let bass_note = |t: f32| 0.3 * (TAU * 130.8 * t).sin();
+        assert_eq!(kinds(&drawn(bass_note, |t| -bass_note(t))), Vec::<&str>::new());
+        let lowest = |t: f32| 0.3 * (TAU * 82.4 * t).sin();
+        assert_eq!(kinds(&drawn(lowest, |t| -lowest(t))), ["wide low end"]);
         let high = |t: f32| 0.3 * (TAU * 440.0 * t).sin();
         assert_eq!(kinds(&drawn(high, |t| -high(t))), Vec::<&str>::new());
     }
