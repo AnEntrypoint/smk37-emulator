@@ -5,7 +5,7 @@ use crate::faults::Fault;
 use crate::flash;
 use crate::glass::{Glass, Reader};
 use crate::hands::{flat, lets_go, moved_to, touched, Gesture};
-use crate::keyboard::{Keyboard, Setup, FRAMES_A_MICROSECOND};
+use crate::keyboard::{Keyboard, Setup, FRAMES_A_MICROSECOND, WAV_RATE};
 use crate::load::Meter;
 use crate::midi::LINK;
 use crate::partner::{Partner, StandIn};
@@ -37,7 +37,6 @@ const KEY_ANSWERS_US: f64 = 6000.0;
 const KEY_WATCHED_MS: u64 = 60;
 const PAD_ANSWERS_MS: u64 = 50;
 const PAD_WATCHED_MS: u64 = 300;
-const DIFFERENT_ABOVE: i32 = 2;
 const ONE_PRESS_IN: u64 = 6;
 const PAGE_OPENS_AFTER_MS: u64 = 900;
 const PAGE_STAYS_MS: u64 = 10_000;
@@ -154,6 +153,7 @@ pub struct Stage<'a> {
     clocks: Vec<u64>,
     fired: bool,
     only: Option<&'static str>,
+    begun: bool,
     told: Told,
 }
 
@@ -172,10 +172,11 @@ fn lamp(name: &str) -> usize { BUTTONS.iter().find(|b| b.0 == name).map_or(0, |b
 impl<'a> Stage<'a> {
     pub fn begin(rules: &'a Rules<'a>) -> Result<Stage<'a>, String> {
         let k = Keyboard::on(&rules.build.package, None, rules.setup)?;
-        let mut s = Stage { k, rules, partner: StandIn::default(), player: Player::into(rules.folder), meter: rules.limit_us.map(|_| Meter::of(rules.build)).transpose()?, glass: None, late_at: rules.build.symbol("smk_sound").map(|at| at + 4), missed: 0, late: 0, idle: 0, lamps: vec![0.0; smk::NLED], notes: Notes::default(), held: BTreeSet::new(), both_octaves_since: None, page_until: 0, writes_seen: 0, sum: 0, recent: vec![], kept: None, clocks: vec![], fired: false, only: None, told: Told::default() };
+        let mut s = Stage { k, begun: false, rules, partner: StandIn::default(), player: Player::into(rules.folder), meter: rules.limit_us.map(|_| Meter::of(rules.build)).transpose()?, glass: None, late_at: rules.build.symbol("smk_sound").map(|at| at + 4), missed: 0, late: 0, idle: 0, lamps: vec![0.0; smk::NLED], notes: Notes::default(), held: BTreeSet::new(), both_octaves_since: None, page_until: 0, writes_seen: 0, sum: 0, recent: vec![], kept: None, clocks: vec![], fired: false, only: None, told: Told::default() };
         if rules.linked() { s.partner.join(); }
         s.run_to(rules.starts_us())?;
         s.idle = s.loudest_lately();
+        s.begun = true;
         s.missed = s.k.starved();
         s.late = s.late_count();
         if let Some(meter) = &mut s.meter { meter.begin(&mut s.k); }
@@ -198,7 +199,11 @@ impl<'a> Stage<'a> {
     fn planted(&self, check: &str) -> bool { self.fired && self.rules.plant.as_ref().is_some_and(|p| p.is(check)) }
     fn count(&mut self, what: &str) { *self.told.counts.entry(what.into()).or_default() += 1; }
     fn wrong(&mut self, check: &'static str, why: String) {
-        if (self.rules.ours() || OF_ANY_FIRMWARE.contains(&check)) && !self.told.has(check) { self.told.wrong.push(Wrong { check, at_us: self.k.microseconds(), why }); }
+        if (self.rules.ours() || OF_ANY_FIRMWARE.contains(&check)) && !self.told.has(check) {
+            let at_us = self.k.microseconds();
+            if self.begun && self.only.is_none() && check != "halt" { let _ = std::fs::write(self.rules.folder.join(format!("random-{check}-{}-{:08x}.png", at_us / 1000, self.sum as u32)), picture::panel(&self.k)); }
+            self.told.wrong.push(Wrong { check, at_us, why });
+        }
     }
 
     fn run_to(&mut self, until_us: u64) -> Result<(), String> {
@@ -351,7 +356,7 @@ impl<'a> Stage<'a> {
         } else if step.words[0] == "key" {
             let watched = gap_us / 1000 + KEY_WATCHED_MS;
             let (without, with) = (self.sound_with(None, false, watched)?, self.sound_with(Some(step), late("key"), watched)?);
-            match with.iter().zip(&without).position(|(a, b)| (a - b).abs() > DIFFERENT_ABOVE) {
+            match with.iter().zip(&without).position(|(a, b)| a != b) {
                 Some(at) => {
                     let after = (at / 2) as f64 / FRAMES_A_MICROSECOND - gap_us as f64;
                     if after > KEY_ANSWERS_US {
@@ -460,7 +465,15 @@ impl<'a> Stage<'a> {
         self.pass(QUIET_MS + 100)?;
         while self.loudest_lately() > quiet && self.k.microseconds() / 1000 < until { self.pass(100)?; }
         let left = self.loudest_lately();
-        if left > quiet { self.wrong("hangs", format!("{} s after all was let go and cleared it still sounds, {left} loud", LONGEST_TAIL_MS / 1000)); } else { self.count("ends in silence"); }
+        if left > quiet {
+            let lit: Vec<&str> = BUTTONS.iter().filter(|b| self.lamps[b.1 as usize] >= LAMP_LIT).map(|b| b.0).collect();
+            self.wrong("hangs", format!("{} s after all was let go and cleared it still sounds, {left} loud; lit are {}", LONGEST_TAIL_MS / 1000, lit.join(" ")));
+            if self.only.is_none() {
+                self.kept = Some(vec![]);
+                self.pass(COMPARED_MS)?;
+                let _ = std::fs::write(self.rules.folder.join(format!("random-hangs-{:08x}.wav", self.sum as u32)), crate::wav::file(&self.kept.take().unwrap_or_default(), 2, WAV_RATE));
+            }
+        } else { self.count("ends in silence"); }
         let on: Vec<String> = self.notes.sounding.keys().map(|(port, channel, note)| format!("note {note} on channel {} of {port}", channel + 1)).collect();
         if on.is_empty() { self.count("ends with every note off"); } else { self.wrong("notes", format!("never ended: {}", on.join(", "))); }
         Ok(())
