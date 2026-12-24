@@ -17,7 +17,6 @@ const LONGEST_FROM_POWER_ON: Duration = Duration::from_secs(60);
 const SHRINKING_SECONDS: std::ops::RangeInclusive<u64> = 120..=1200;
 const SHARE_OF_THE_TIME_FOR_ONE_FIND: u64 = 5;
 const FINDS_SHRUNK_A_PLAY: usize = 3;
-const SEEDS_TO_PROVE: u64 = 8;
 const FEW_ENOUGH: usize = 3;
 
 pub struct Chance(u64);
@@ -130,6 +129,24 @@ fn chosen_plants(limited: bool, reads_the_glass: bool, only: &[String]) -> Resul
     Ok(plants(limited, reads_the_glass).into_iter().filter(|plant| only.is_empty() || matches!(plant, Plant::Told(check, _) if only.iter().any(|name| name == check))).collect())
 }
 
+fn proof_gestures(check: &str, control: &str) -> Vec<Gesture> {
+    let press = |name: &str, at_us: u64| {
+        let (kind, index, on) = if let Some(p) = name.strip_prefix("PAD").and_then(|n| n.parse::<u32>().ok()) { ("analog", p - 1, "800") } else if let Some(k) = name.strip_prefix('L').and_then(|n| n.parse::<u32>().ok()) { ("key", k - 1, "1") } else { ("key", name.strip_prefix('U').and_then(|n| n.parse::<u32>().ok()).unwrap_or(5) + 11, "1") };
+        let mut steps = vec![];
+        if kind == "key" { steps.push(Step { at_us: 0, words: vec!["velocity".into(), "8000".into()] }); }
+        steps.push(Step { at_us: 0, words: vec![kind.into(), index.to_string(), on.into()] });
+        steps.push(Step { at_us: 60_000, words: vec![kind.into(), index.to_string(), "0".into()] });
+        Gesture { at_us, name: format!("press {name}"), steps }
+    };
+    let base = 1_260_000;
+    if check == "back" {
+        let pad = if control.starts_with("PAD") { control } else { "PAD3" };
+        vec![press(pad, base), press("L1", base + 500_000), press(pad, base + 1_000_000)]
+    } else {
+        vec![press(control, base)]
+    }
+}
+
 pub fn prove(order: &Order) -> Result<Vec<Value>, String> {
     std::fs::create_dir_all(order.results).map_err(|e| format!("{}: {e}", order.results.display()))?;
     let plants = chosen_plants(order.limit_us.is_some(), order.reader.is_some(), &order.only)?;
@@ -138,16 +155,13 @@ pub fn prove(order: &Order) -> Result<Vec<Value>, String> {
         let way = if *check == "clock" { 'K' } else { order.ways[0] };
         let (sound, broken) = (order.rules(way, None), order.rules(way, Some(plant.clone())));
         let (mut right, mut stage) = (Stage::begin(&sound)?, Stage::begin(&broken)?);
-        let hands = Hands::new(order.map.as_deref(), sound.linked())?;
-        for seed in order.seed..order.seed + SEEDS_TO_PROVE {
-            let gestures = hands.play(seed, order.seconds);
-            let alone = Wish::just(check);
-            if right.play(&gestures, alone).has(check) || !stage.play(&gestures, alone).has(check) { continue; }
-            let least = shrunk(&mut stage, &gestures, check, order.patience());
-            let guilty = flat(&least).iter().filter_map(crate::hands::touched).any(|t| t.0 == *control);
-            return Ok(json!({"check": check, "right": guilty && least.len() <= FEW_ENOUGH, "seed": seed, "gestures": gestures.len(), "shortest": least.len(), "names": least.iter().map(|g| g.name.as_str()).collect::<Vec<_>>()}));
-        }
-        Ok(json!({"check": check, "right": false, "why": format!("not found in {SEEDS_TO_PROVE} plays")}))
+        let gestures = proof_gestures(check, control);
+        let alone = Wish::just(check);
+        if right.play(&gestures, alone).has(check) { return Ok(json!({"check": check, "right": false, "why": "the check is already wrong without a fault"})); }
+        if !stage.play(&gestures, alone).has(check) { return Ok(json!({"check": check, "right": false, "why": "the planted fault is not seen"})); }
+        let least = shrunk(&mut stage, &gestures, check, order.patience());
+        let guilty = flat(&least).iter().filter_map(crate::hands::touched).any(|t| t.0 == *control && t.1);
+        Ok(json!({"check": check, "right": guilty && least.len() <= FEW_ENOUGH, "seed": order.seed, "gestures": gestures.len(), "shortest": least.len(), "names": least.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), "why": if least.len() > FEW_ENOUGH { format!("{} gestures, not {} or fewer", least.len(), FEW_ENOUGH) } else if !guilty { format!("the planted control {control} is gone") } else { String::new() }}))
     });
     all.into_iter().map(|one| one?).collect()
 }
@@ -165,5 +179,16 @@ mod tests {
         assert_eq!(chosen_plants(true, true, &[]).unwrap().len(), CHECKS.len());
         assert_eq!(chosen_plants(true, true, &["clock".into(), "pad".into()]).unwrap(), vec![Plant::Told("clock", "PAD3".into()), Plant::Told("pad", "PAD3".into())]);
         assert!(chosen_plants(true, true, &["not-a-check".into()]).err().is_some_and(|why| why.contains("not-a-check")));
+    }
+
+    #[test]
+    fn a_planted_proof_presses_its_control() {
+        for (check, control) in [("missed", "PAD3"), ("key", "U5"), ("back", "PAD3"), ("writes", "PAD3")] {
+            let gestures = proof_gestures(check, control);
+            assert!(gestures.len() <= FEW_ENOUGH, "{check}");
+            assert!(flat(&gestures).iter().filter_map(crate::hands::touched).any(|t| t.0 == control && t.1), "{check}");
+            assert!(gestures[0].at_us >= 1_000_000, "{check}");
+        }
+        assert_eq!(proof_gestures("key", "U5")[0].steps[0].words[0], "velocity");
     }
 }

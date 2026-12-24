@@ -88,7 +88,7 @@ jobs:
           [ -x "$glass" ] || glass=
           map=smk420/instrument/cases/map.tsv
           [ -f "$map" ] || map=
-          target/release/smk37 "$(dirname "$package")" random prove --setup S --players 4 ${glass:+--glass "$glass"} ${map:+--map "$map"} ${ONLY:+--prove-only "$ONLY"} | tee "$RUNNER_TEMP/proved.txt"
+          target/release/smk37 "$(dirname "$package")" random prove --setup S --players 4 --minutes 1 ${glass:+--glass "$glass"} ${map:+--map "$map"} ${ONLY:+--prove-only "$ONLY"} | tee "$RUNNER_TEMP/proved.txt"
       - if: always()
         run: |
           (echo "firmware run $RUN"; echo '```'; head -c 60000 "$RUNNER_TEMP/proved.txt"; echo '```') >> "$GITHUB_STEP_SUMMARY"

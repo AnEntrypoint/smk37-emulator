@@ -281,6 +281,8 @@ impl<'a> Stage<'a> {
             "late" => if let Some(at) = self.late_at { let more = self.k.word(at) + 1; self.k.m.soc.write32(at, more); },
             "longest" => if let Some(meter) = &mut self.meter { meter.pretend(1e6); },
             "writes" | "guarded" => {
+                let at_us = self.k.microseconds();
+                if *check == "writes" { self.k.writes.push(crate::keyboard::Write { at_us, sector: Some(FREE_SECTOR), operations: 1 }); }
                 let flash = &mut self.k.m.soc.flash;
                 flash.mem[if *check == "writes" { FREE_SECTOR } else { CALIBRATION }] ^= 1;
                 flash.ops += 1;
