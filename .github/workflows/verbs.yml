@@ -88,11 +88,11 @@ jobs:
     name: our build, there and back (${{ matrix.way || 'quick flash' }})
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 350
     permissions: {contents: read, actions: read}
     strategy:
       fail-fast: false
-      max-parallel: 1
+      max-parallel: 2
       matrix:
         way: ${{ fromJSON(inputs.ways || '["", "--erase-ms 300"]') }}
     env: {GH_TOKEN: '${{ github.token }}', FIRMWARE: '${{ inputs.firmware }}', SUM: '${{ inputs.sum }}'}

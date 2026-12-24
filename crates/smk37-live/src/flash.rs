@@ -65,19 +65,21 @@ const DEE: Original = Original { file: "smk-dee.fwsc", from: ORIGINALS, there: "
 const MELODEE: Original = Original { file: "melodee.fwsc", from: ORIGINALS, there: "melodee-smk37-elite-v1.3.2.fwsc", sum: "4382c67a25cbe40a24bf8df41fa11413a74789ab8c3119114723d296493a49b9" };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Cuts { Places(usize), Everywhere }
+pub enum Cuts { Places(usize), Everywhere, OnTheWayToOurs { share: usize, of: usize } }
 
 impl Cuts {
     pub fn read(text: Option<&str>) -> Result<Cuts, String> {
         match text {
             None => Ok(Cuts::Places(7)),
             Some("all") => Ok(Cuts::Everywhere),
+            Some(ours) if ours.starts_with("ours:") => ours[5..].split_once('/').and_then(|(share, of)| Some((share.parse().ok()?, of.parse().ok()?))).filter(|(share, of)| share < of).map(|(share, of)| Cuts::OnTheWayToOurs { share, of }).ok_or(format!("--cuts {ours}: ours:0/4 is the first of four shares")),
             Some(n) => n.parse().map(Cuts::Places).map_err(|_| format!("--cuts {n} is neither a number nor all")),
         }
     }
     fn among(self, states: usize) -> Vec<usize> {
         match self {
             Cuts::Everywhere => (0..states).collect(),
+            Cuts::OnTheWayToOurs { share, of } => (share..states).step_by(of).collect(),
             Cuts::Places(n) => {
                 let mut places: Vec<usize> = (1..=n).map(|i| states * i / (n + 1)).filter(|i| *i < states).collect();
                 places.dedup();
@@ -134,7 +136,7 @@ fn started(k: &mut Keyboard, ms: u64) -> Result<(), String> {
     Err(format!("its start still writes to the flash after {} s", LONGEST_START_MS / 1000))
 }
 
-fn guard(k: &mut Keyboard) { for span in GUARDED { k.guard(span.start, span.end); } }
+pub fn guard(k: &mut Keyboard) { for span in GUARDED { k.guard(span.start, span.end); } }
 
 fn sectors(touched: impl IntoIterator<Item = usize>) -> Value { json!(touched.into_iter().map(|at| format!("{at:#07x}")).collect::<Vec<_>>()) }
 
@@ -244,6 +246,75 @@ impl Installed {
 }
 
 fn has(flash: &[u8], at: usize, what: &[u8]) -> bool { flash[at..at + what.len()] == *what }
+
+type Laid = (usize, Vec<u8>);
+
+struct PlantedFault { name: &'static str, named_by: &'static str, plant: fn(&[u8], &[u8], Vec<Laid>) -> (Vec<u8>, Vec<Laid>) }
+
+const PAIRING_LEFT: &str = "ours leaves the pairing at 0xC0000 as it was";
+const CALIBRATION_LEFT: &str = "ours leaves the calibration at 0xC1000 as it was";
+const COPY_LEFT: &str = "ours leaves 0xFF000 to 0xFFFFF as it was";
+const NEVER_HALF: &str = "0x4000 is erased first and written last, so that nothing half restored starts";
+const RESTORED_LINES: [(&str, &[Span]); 9] = [
+    ("the restore leaves the bootloader as it was", &[BOOTLOADER]),
+    ("the restore brings all of V016's application", &[BODY]),
+    ("the restore brings the maker's settings", &[SETTINGS_OF_THE_MAKER]),
+    ("the restore brings the pairing", &[0xC0000..0xC1000]),
+    ("the restore brings the calibration", &[0xC1000..0xC2000]),
+    ("the restore brings the wheels at 0xC2060 and 0xC2080", &[WHEELS_OF_THIS_KEYBOARD]),
+    ("the restore brings V016's mark at 0xEAFF8", &[FIRST_STARTED_MARK]),
+    ("the restore brings V016's other data", &[0xC2000..WHEELS_OF_THIS_KEYBOARD.start, WHEELS_OF_THIS_KEYBOARD.end..FIRST_STARTED_MARK.start, FIRST_STARTED_MARK.end..CALIBRATION_COPY]),
+    ("the restore brings 0xFF000 to 0xFFFFF", &[CALIBRATION_COPY..FLASH]),
+];
+
+const PLANTED: [PlantedFault; 8] = [
+    PlantedFault { name: "one byte of the calibration changed after ours ran", named_by: CALIBRATION_LEFT, plant: |_, running, steps| (with_another_byte(running, 0xC1010), steps) },
+    PlantedFault { name: "one byte of the pairing changed after ours ran", named_by: PAIRING_LEFT, plant: |_, running, steps| (with_another_byte(running, 0xC0003), steps) },
+    PlantedFault { name: "one byte in 0xFF000 to 0xFFFFF changed after ours ran", named_by: COPY_LEFT, plant: |_, running, steps| (with_another_byte(running, 0xFF123), steps) },
+    PlantedFault { name: "the wheels missing after the restore", named_by: RESTORED_LINES[5].0, plant: |_, running, steps| (running.to_vec(), with_blank(steps, WHEELS_OF_THIS_KEYBOARD)) },
+    PlantedFault { name: "the mark missing after the restore", named_by: RESTORED_LINES[6].0, plant: |_, running, steps| (running.to_vec(), with_blank(steps, FIRST_STARTED_MARK)) },
+    PlantedFault { name: "one sector of the application left as ours", named_by: RESTORED_LINES[1].0, plant: |home, running, steps| {
+        let left = changed_in(BODY.start + SECTOR..BODY.end, home, running).into_iter().next();
+        (running.to_vec(), steps.into_iter().filter(|s| Some(s.0) != left).collect())
+    } },
+    PlantedFault { name: "0x4000 not erased first", named_by: NEVER_HALF, plant: |_, running, steps| (running.to_vec(), steps[1..].to_vec()) },
+    PlantedFault { name: "one byte in 0xFF000 to 0xFFFFF changed by the restore", named_by: RESTORED_LINES[8].0, plant: |_, running, steps| {
+        let steps = steps.into_iter().map(|(at, content)| if at == CALIBRATION_COPY { (at, with_another_byte(&content, 0x123)) } else { (at, content) }).collect();
+        (running.to_vec(), steps)
+    } },
+];
+
+fn with_another_byte(flash: &[u8], at: usize) -> Vec<u8> { let mut other = flash.to_vec(); other[at] ^= 0x5A; other }
+
+fn with_blank(steps: Vec<Laid>, span: Span) -> Vec<Laid> {
+    steps.into_iter().map(|(at, mut content)| {
+        for i in span.clone().filter(|i| (at..at + SECTOR).contains(i)) { content[i - at] = 0xFF; }
+        (at, content)
+    }).collect()
+}
+
+fn restoring(home: &[u8]) -> Vec<Laid> {
+    let first = RESTORED.start;
+    let sector = |at: usize| (at, home[at..at + SECTOR].to_vec());
+    std::iter::once((first, vec![0xFF; SECTOR])).chain((first + SECTOR..FLASH).step_by(SECTOR).map(sector)).chain([sector(first)]).collect()
+}
+
+fn unlike(span: &Span, a: &[u8], b: &[u8]) -> Vec<usize> {
+    let mut at: Vec<usize> = span.clone().filter(|i| a[*i] != b[*i]).map(|i| i / SECTOR * SECTOR).collect();
+    at.dedup();
+    at
+}
+
+fn told_of_the_restore(home: &[u8], ran: &[u8], left: &[u8], steps: &[Laid]) -> Vec<(&'static str, Vec<usize>)> {
+    let first = RESTORED.start;
+    let mut restored = ran.to_vec();
+    for step in steps { lay(&mut restored, std::slice::from_ref(step)); }
+    let mut told: Vec<(&str, Vec<usize>)> = [(PAIRING_LEFT, 0xC0000..0xC1000), (CALIBRATION_LEFT, 0xC1000..0xC2000), (COPY_LEFT, CALIBRATION_COPY..FLASH)].into_iter().map(|(line, span)| (line, unlike(&span, home, left))).collect();
+    let blank_until_the_end = steps.first().is_some_and(|s| s.0 == first && s.1.iter().all(|b| *b == 0xFF)) && steps.iter().skip(1).position(|s| s.0 == first) == steps.len().checked_sub(2);
+    told.push((NEVER_HALF, if blank_until_the_end { vec![] } else { vec![first] }));
+    told.extend(RESTORED_LINES.iter().map(|(line, spans)| (*line, spans.iter().flat_map(|span| unlike(span, home, &restored)).collect())));
+    told
+}
 
 struct Bench { setup: Setup, another_bootloader: &'static [u8], ours_is_our_own: bool, all: [Named; 4], lived_in: Vec<u8> }
 
@@ -418,9 +489,17 @@ impl Bench {
     }
 
     fn restores(&self, home: &[u8], running: &[u8], foreign: bool, part: &mut Part) -> Result<(), String> {
-        part.fact("the_restore", "the backup from 0x4000 on laid into the flash in one piece; no restore script is played");
+        part.fact("the_restore", "the backup from 0x4000 on laid sector by sector in the right order; no restore script is played");
+        let steps = restoring(home);
+        for (line, wrong) in told_of_the_restore(home, running, running, &steps) { part.expect(format!("{line} {}", sectors(wrong.clone())), wrong.is_empty()); }
+        for fault in &PLANTED {
+            let (left, planted) = (fault.plant)(home, running, steps.clone());
+            let named: Vec<&str> = told_of_the_restore(home, running, &left, &planted).into_iter().filter(|(_, wrong)| !wrong.is_empty()).map(|(line, _)| line).collect();
+            part.expect(format!("planted: {}, is named by \"{}\" alone, named by {named:?}", fault.name, fault.named_by), named == [fault.named_by]);
+        }
+        part.fact("faults_planted", PLANTED.len());
         let mut restored = running.to_vec();
-        restored[RESTORED].copy_from_slice(&home[RESTORED]);
+        for step in &steps { lay(&mut restored, std::slice::from_ref(step)); }
         for start in ["first start after the restore", "second start after the restore"] {
             restored = self.boots(start, STOCK, &restored, foreign, part)?;
             let other = not_back(home, &restored);
@@ -560,9 +639,10 @@ impl Bench {
     }
 
     fn cut(&self, all: &[Installed], cuts: Cuts, players: usize) -> Vec<Part> {
-        let places: Vec<(usize, usize)> = all.iter().enumerate().flat_map(|(i, done)| cuts.among(done.steps.len()).into_iter().map(move |step| (i, step))).collect();
+        let wanted = |done: &Installed| !matches!(cuts, Cuts::OnTheWayToOurs { .. }) || done.title.starts_with("V016 to ours");
+        let places: Vec<(usize, usize)> = all.iter().enumerate().filter(|(_, done)| wanted(done)).flat_map(|(i, done)| cuts.among(done.steps.len()).into_iter().map(move |step| (i, step))).collect();
         let ends = crew::each(players, &places, |&(i, step)| self.finishes_from(&all[i], step));
-        all.iter().enumerate().map(|(i, done)| {
+        all.iter().enumerate().filter(|(_, done)| wanted(done)).map(|(i, done)| {
             let mut part = Part::new(format!("power cuts, {}", done.title));
             let mine: Vec<(usize, bool)> = places.iter().zip(&ends).filter(|(p, _)| p.0 == i).map(|(p, end)| (p.1, matches!(end, Ok(true)))).collect();
             part.fact("cut_after_states", mine.iter().map(|m| m.0).collect::<Vec<_>>());
@@ -638,6 +718,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_planted_fault_of_the_way_back_is_named_by_its_own_line_alone() {
+        let mut home: Vec<u8> = (0..FLASH).map(|i| (i % 251) as u8).collect();
+        give_it_wheels_of_its_own(&mut home);
+        let mut running = home.clone();
+        for b in &mut running[BODY] { *b ^= 0x11; }
+        running[SETS_OF_OURS].fill(7);
+        let steps = restoring(&home);
+        assert!(told_of_the_restore(&home, &running, &running, &steps).iter().all(|(_, wrong)| wrong.is_empty()));
+        for fault in &PLANTED {
+            let (left, planted) = (fault.plant)(&home, &running, steps.clone());
+            let named: Vec<&str> = told_of_the_restore(&home, &running, &left, &planted).into_iter().filter(|(_, wrong)| !wrong.is_empty()).map(|(line, _)| line).collect();
+            assert_eq!(named, [fault.named_by], "{}", fault.name);
+        }
+    }
+
+    #[test]
     fn a_restore_without_the_wheels_of_this_keyboard_is_seen() {
         let of_v016 = vec![9; FLASH];
         let mut home = of_v016.clone();
@@ -653,6 +749,8 @@ mod tests {
         assert_eq!(Cuts::read(None).unwrap().among(80), [10, 20, 30, 40, 50, 60, 70]);
         assert_eq!(Cuts::read(Some("all")).unwrap().among(3), [0, 1, 2]);
         assert!(Cuts::read(Some("0")).unwrap().among(9).is_empty() && Cuts::Places(5).among(0).is_empty() && Cuts::read(Some("some")).is_err());
+        assert_eq!(Cuts::read(Some("ours:1/4")).unwrap().among(10), [1, 5, 9]);
+        assert!(Cuts::read(Some("ours:4/4")).is_err() && Cuts::read(Some("ours:x")).is_err());
     }
 
     #[test]
