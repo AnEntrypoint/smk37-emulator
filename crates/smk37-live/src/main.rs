@@ -43,6 +43,7 @@ firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; with
       --glass program      this program of the instrument reads every picture and says what contradicts it
       --plant 'writes PAD3'  plant a fault: a check and the control that starts it, or still K4, exchange K4 K5, swallow U1
   random prove         plant one fault for every check and see that each is found and made short
+      --prove-only a,b     only these checks; empty for all
   cases                list them
   shot [steps]         a picture of screen and pads after the steps, or --at ms
   listen <steps>       play steps and record; again what play recorded
@@ -85,7 +86,7 @@ firmware: a .fwsc file, a folder with package.fwsc, or the number of a run; with
 exit code 0: right, 1: something is wrong, 2: it could not run";
 
 const VERBS: [&str; 15] = ["flash", "delay", "time", "compare", "play", "run", "cases", "shot", "listen", "load", "random", "link", "probe", "fetch", "help"];
-const TAKES_A_VALUE: [&str; 41] = ["--skip", "--by-times", "--keep-times", "--keep-prints", "--given-prints", "--plant", "--fault", "--from", "--turn", "--uneven", "--stalls", "--restart", "--bootloader", "--faults", "--against", "--cuts", "--erase-ms", "--limit", "--script", "--listing", "--disassembly", "--read", "--floats", "--times", "--within", "--mc420", "--midi", "--seconds", "--share", "--players", "--at", "--out", "--loss", "--flash", "--modules", "--interval", "--cases", "--symbols", "--seed", "--runs", "--between"];
+const TAKES_A_VALUE: [&str; 42] = ["--skip", "--by-times", "--keep-times", "--keep-prints", "--given-prints", "--plant", "--fault", "--from", "--turn", "--uneven", "--stalls", "--restart", "--bootloader", "--faults", "--against", "--cuts", "--erase-ms", "--limit", "--script", "--listing", "--disassembly", "--read", "--floats", "--times", "--within", "--mc420", "--midi", "--seconds", "--share", "--players", "--at", "--out", "--loss", "--flash", "--modules", "--interval", "--cases", "--symbols", "--seed", "--runs", "--between", "--prove-only"];
 const FAULTS_WITHIN_SECONDS: u64 = 60;
 const MISSES_TOLD: usize = 10;
 const USB_RATE: u32 = 48_000;
@@ -320,7 +321,7 @@ fn answer(asked: &Asked) -> Result<Answer, String> {
             let map = map.map(|path| std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))).transpose()?;
             let steps = asked.value("--steps").map(|path| std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}")).and_then(|text| steps::read(&text))).transpose()?;
             let results = asked.results();
-            let order = random::Order { again: asked.again(&build), build: &build, setup: asked.setup(false)?, ways, map, seed: asked.number("--seed")?.unwrap_or(1), runs: asked.number("--runs")?.unwrap_or(1), seconds: asked.number("--seconds")?.unwrap_or(60), minutes: asked.number("--minutes")?, players: asked.players()?, results: &results, limit_us: asked.number("--limit")?, plant: asked.value("--plant").map(Plant::read).transpose()?, steps, reader: asked.value("--glass").map(|program| Reader::of(program, &build)).transpose()? };
+            let order = random::Order { again: asked.again(&build), build: &build, setup: asked.setup(false)?, ways, map, seed: asked.number("--seed")?.unwrap_or(1), runs: asked.number("--runs")?.unwrap_or(1), seconds: asked.number("--seconds")?.unwrap_or(60), minutes: asked.number("--minutes")?, players: asked.players()?, results: &results, limit_us: asked.number("--limit")?, plant: asked.value("--plant").map(Plant::read).transpose()?, steps, reader: asked.value("--glass").map(|program| Reader::of(program, &build)).transpose()?, only: asked.value("--prove-only").map(|names| names.split(',').filter(|s| !s.is_empty()).map(String::from).collect()).unwrap_or_default() };
             let proves = asked.rest.iter().any(|r| r == "prove");
             let found = if proves { random::prove(&order)? } else { random::run(&order)? };
             Ok(Answer { right: found.iter().all(|f| f["right"] == true), text: if proves { random::proof_as_text(&found) } else { random::as_text(&found) }, json: json!(found) })

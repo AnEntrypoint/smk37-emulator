@@ -18,11 +18,23 @@ impl Lines {
 fn verdict(check: &str) -> Option<Vec<&'static str>> {
     let alive = ["tap U13", "listen alive 500", "alive sound"];
     let silent = ["down GLOBE", "wait 450", "tap U25", "up GLOBE", "tap FX", "wait 30000", "listen rest 1000", "rest silent"];
+    let back = ["power", "tap PAD1", "wait 440", "repeat 4", "tap L1", "wait 440", "end", "tap PAD1", "wait 2000", "knobs noted", "screen noted over 2100", "down GLOBE", "wait 450", "tap U25", "up GLOBE", "wait 300", "tap UNDO", "wait 2200", "knobs K1-K8 as noted", "screen as noted"];
+    let same = ["power", "listen same-first 500", "during same-first tap U1 200", "power", "listen same-second 500", "during same-second tap U1 200", "same-second same as same-first"];
+    let place = ["power", "tap PAD1", "wait 440", "repeat 4", "tap L1", "wait 440", "end", "tap PAD1", "wait 2440", "listen place 6000", "place onsets 12 every 500 of drum L1"];
+    let answered = ["power", "listen answered 200", "during answered tap U1 200", "answered starts within 6"];
+    let pad = ["power", "tap PAD2", "wait 60", "down PAD1", "light PAD1 red", "wait 50", "up PAD1"];
     Some(match check {
         "missed" | "late" | "longest" => ["audio never late"].into_iter().chain(alive).collect(),
-        "hangs" => silent.into_iter().chain(alive).collect(),
+        "hangs" | "notes" => silent.into_iter().chain(alive).collect(),
         "writes" | "guarded" => ["writes none"].into_iter().chain(alive).collect(),
-        "halt" => alive.to_vec(),
+        "halt" | "bright" => alive.to_vec(),
+        "clock" => vec!["clear", "wait 2000", "jack clocks 96"],
+        "key" => answered.to_vec(),
+        "pad" => pad.to_vec(),
+        "glass" => vec!["screen noted over 2100", "wait 500", "screen as noted"],
+        "place" => place.to_vec(),
+        "back" => back.to_vec(),
+        "same" => same.to_vec(),
         _ => return None,
     })
 }
@@ -87,6 +99,22 @@ mod tests {
         let case = as_case("found-3", "hangs", &some, &["pad", "k4"], 'S').unwrap();
         assert!(case.starts_with("case found-3\ncovers k4 pad\nin S\ndown PAD3\nwait 60\nup PAD3\nwait 430\ndown U1\nwait 100\nup U1\nwait 90\nturn K4 2 over 20\nwait 20\nturn K4 -1 over 10\n"), "{case}");
         assert!(case.contains("rest silent\ntap U13\n"));
-        assert!(as_case("found-3", "bright", &some, &[], 'S').is_none());
+        assert!(as_case("found-3", "nothing-of-a-check", &some, &[], 'S').is_none());
+    }
+
+    #[test]
+    fn every_check_has_a_verdict_for_a_find() {
+        let some = [one(0, "pad", &[(0, "analog 2 800"), (60_000, "analog 2 0")])];
+        for check in crate::truths::CHECKS {
+            let case = as_case("found-7", check, &some, &[], 'S').unwrap_or_else(|| panic!("{check} has no verdict"));
+            assert!(case.starts_with("case found-7\ncovers upper-25-keys\nin S\n"), "{check}: {case}");
+        }
+        assert!(as_case("found-7", "key", &some, &[], 'S').unwrap().ends_with("answered starts within 6\n"));
+        assert!(as_case("found-7", "pad", &some, &[], 'S').unwrap().ends_with("light PAD1 red\nwait 50\nup PAD1\n"));
+        assert!(as_case("found-7", "clock", &some, &[], 'S').unwrap().ends_with("clear\nwait 2000\njack clocks 96\n"));
+        assert!(as_case("found-7", "back", &some, &[], 'S').unwrap().contains("knobs noted\nscreen noted over 2100\n"));
+        assert!(as_case("found-7", "same", &some, &[], 'S').unwrap().contains("same-second same as same-first\n"));
+        assert!(as_case("found-7", "place", &some, &[], 'S').unwrap().ends_with("place onsets 12 every 500 of drum L1\n"));
+        assert!(as_case("found-7", "glass", &some, &[], 'S').unwrap().ends_with("screen noted over 2100\nwait 500\nscreen as noted\n"));
     }
 }

@@ -1,0 +1,92 @@
+name: prove
+on:
+  schedule:
+    - cron: '47 21 * * *'
+  workflow_dispatch:
+    inputs:
+      checks: {description: 'comma-separated checks; empty for all', default: ''}
+      firmware: {description: 'number of a firmware run of SMK-420; empty for the newest green one'}
+  push:
+    branches: [main]
+    paths: ['crates/smk37-live/src/truths.rs', 'crates/smk37-live/src/random.rs', 'crates/smk37-live/src/shrink.rs', 'crates/smk37-live/src/written.rs', 'crates/smk37-live/src/hands.*', '.github/workflows/prove.yml']
+concurrency: {group: 'prove-${{ github.ref }}', cancel-in-progress: false}
+permissions: {contents: read, actions: read}
+env: {GH_TOKEN: '${{ github.token }}', SMK420: AnEntrypoint/smk37-instrument}
+jobs:
+  prove:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    env: {CARGO_TERM_COLOR: never}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with: {fetch-depth: 2}
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: prove-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: prove-${{ hashFiles('Cargo.lock') }}-
+      - run: cargo test --release --locked -p smk37-live --lib -- hands shrink written truths random
+      - run: cargo build --release --locked -p smk37-live
+      - id: which
+        env: {ASKED: '${{ inputs.firmware }}'}
+        run: |
+          run=${ASKED:-$(gh api "repos/$SMK420/actions/artifacts?name=firmware&per_page=40" --jq '[.artifacts[] | select(.workflow_run.head_branch == "main" and (.expired | not))] | max_by(.created_at).workflow_run.id')}
+          echo "firmware=$run" | tee -a "$GITHUB_OUTPUT"
+          echo "commit=$(gh run view "$run" --repo "$SMK420" --json headSha --jq .headSha)" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with: {repository: '${{ env.SMK420 }}', ref: '${{ steps.which.outputs.commit }}', path: smk420}
+      - run: |
+          rm -f target/release/glass_read
+          cd smk420
+          [ -f instrument/screen/glass_read.c ] || { echo "this firmware is older than the program that reads the screen"; exit 0; }
+          sudo apt-get update -q && sudo apt-get install -yq gcc-multilib
+          gcc -m32 -std=gnu11 -O2 -w -static -o ../target/release/glass_read instrument/screen/glass_read.c -lm
+      - id: checks
+        env:
+          ASKED: '${{ inputs.checks }}'
+          BEFORE: '${{ github.event.before }}'
+        run: |
+          if [ -n "$ASKED" ]; then echo "only=$ASKED" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "${{ github.event_name }}" != push ]; then echo "only=" >> "$GITHUB_OUTPUT"; exit 0; fi
+          python3 - >> "$GITHUB_OUTPUT" <<'PY'
+          import os, re, subprocess, sys
+          before = os.environ.get('BEFORE', '')
+          if not before or set(before) == {'0'}:
+              print('only='); sys.exit()
+          files = subprocess.run(['git', 'diff', '--name-only', before, 'HEAD'], capture_output=True, text=True).stdout.split()
+          watched = {'crates/smk37-live/src/truths.rs', 'crates/smk37-live/src/random.rs', 'crates/smk37-live/src/shrink.rs', 'crates/smk37-live/src/written.rs'}
+          changed = [f for f in files if f in watched or f.startswith('crates/smk37-live/src/hands.')]
+          if not changed:
+              print('only='); sys.exit()
+          if any(f != 'crates/smk37-live/src/truths.rs' for f in changed):
+              print('only='); sys.exit()
+          source = open('crates/smk37-live/src/truths.rs').read()
+          declared = re.search(r'pub const CHECKS: \[&str; \d+\] = \[(.*?)\];', source, re.S).group(1)
+          checks = re.findall(r'"([a-z]+)"', declared)
+          diff = subprocess.run(['git', 'diff', '-U0', before, 'HEAD', '--', 'crates/smk37-live/src/truths.rs'], capture_output=True, text=True).stdout
+          hit = set()
+          for line in diff.splitlines():
+              if not line.startswith(('+', '-')) or line.startswith(('+++', '---')): continue
+              named = [c for c in checks if f'"{c}"' in line[1:]]
+              if not named:
+                  print('only='); sys.exit()
+              hit.update(named)
+          print('only=' + ','.join(sorted(hit)))
+          PY
+      - env:
+          ONLY: '${{ steps.checks.outputs.only }}'
+          RUN: '${{ steps.which.outputs.firmware }}'
+        run: |
+          set -o pipefail
+          gh run download "$RUN" --repo "$SMK420" -n firmware -D "$RUNNER_TEMP/firmware"
+          package=$(find "$RUNNER_TEMP/firmware" -name package.fwsc | head -n 1)
+          glass=target/release/glass_read
+          [ -x "$glass" ] || glass=
+          map=smk420/instrument/cases/map.tsv
+          [ -f "$map" ] || map=
+          target/release/smk37 "$(dirname "$package")" random prove --setup S --players 4 ${glass:+--glass "$glass"} ${map:+--map "$map"} ${ONLY:+--prove-only "$ONLY"} | tee "$RUNNER_TEMP/proved.txt"
+      - if: always()
+        run: |
+          (echo "firmware run $RUN"; echo '```'; head -c 60000 "$RUNNER_TEMP/proved.txt"; echo '```') >> "$GITHUB_STEP_SUMMARY"

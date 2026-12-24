@@ -73,6 +73,28 @@ fn rounder(kept: Vec<Gesture>, tries: &mut Tries, still: &mut impl FnMut(&[Gestu
     kept
 }
 
+fn fewer_steps(mut kept: Vec<Gesture>, tries: &mut Tries, still: &mut impl FnMut(&[Gesture]) -> bool) -> Vec<Gesture> {
+    let mut i = 0;
+    while i < kept.len() && tries.left > 0 {
+        let mut j = kept[i].steps.len();
+        let mut gone = false;
+        while j > 0 && tries.left > 0 {
+            j -= 1;
+            if kept[i].steps.len() == 1 {
+                let mut less = kept.clone();
+                less.remove(i);
+                if tries.fails(&less, still) { kept = less; gone = true; }
+                break;
+            }
+            let mut less = kept.clone();
+            less[i].steps.remove(j);
+            if tries.fails(&less, still) { kept = less; }
+        }
+        if !gone { i += 1; }
+    }
+    kept
+}
+
 fn single_presses(gestures: &[Gesture]) -> Vec<Gesture> {
     let mut out: Vec<Gesture> = vec![];
     for g in gestures {
@@ -108,6 +130,7 @@ pub fn shortest(gestures: Vec<Gesture>, found_at_us: Option<u64>, tries: usize, 
     let presses = single_presses(&kept);
     let kept = if presses.len() > kept.len() && tries.fails(&presses, &mut still) { fewer(presses, &mut tries, &mut still) } else { kept };
     let kept = simpler(kept, &mut tries, &mut still);
+    let kept = fewer_steps(kept, &mut tries, &mut still);
     let kept = closer(kept, &mut tries, &mut still);
     rounder(kept, &mut tries, &mut still)
 }
@@ -119,14 +142,31 @@ mod tests {
 
     fn presses(some: &[Gesture], control: &str) -> usize { flat(some).iter().filter_map(touched).filter(|t| t.0 == control && t.1).count() }
 
+    fn one(at_us: u64, name: &str, steps: &[(u64, &str)]) -> Gesture { Gesture { at_us, name: name.into(), steps: steps.iter().map(|(at_us, text)| Step { at_us: *at_us, words: text.split(' ').map(String::from).collect() }).collect() } }
+
     #[test]
-    fn only_the_guilty_presses_stay_and_their_releases_with_them() {
+    fn only_the_guilty_presses_stay_and_releases_the_fault_needs_with_them() {
         let all = Hands::new(None, false).unwrap().play(3, 120);
-        let guilty = |some: &[Gesture]| presses(some, "PAD3") > 0 && presses(some, "UNDO") > 0;
+        let guilty = |some: &[Gesture]| {
+            let seen: Vec<_> = flat(some).iter().filter_map(touched).collect();
+            seen.iter().any(|t| t.0 == "PAD3" && t.1) && seen.iter().any(|t| t.0 == "PAD3" && !t.1) && seen.iter().any(|t| t.0 == "UNDO" && t.1)
+        };
         assert!(guilty(&all) && all.len() > 60);
         let least = shortest(all, None, 400, guilty);
         assert!(least.len() <= 2 && guilty(&least), "{least:?}");
-        assert_eq!(flat(&least).iter().filter_map(touched).filter(|t| !t.1).count(), flat(&least).iter().filter_map(touched).filter(|t| t.1).count());
+        assert!(flat(&least).iter().filter_map(touched).all(|t| t.0 == "PAD3" || t.0 == "UNDO"), "{least:?}");
+    }
+
+    #[test]
+    fn steps_the_fault_does_not_need_go() {
+        let two = vec![one(0, "a", &[(0, "analog 2 800"), (60_000, "analog 2 0")]), one(100_000, "b", &[(0, "velocity 8000"), (0, "key 0 1"), (60_000, "key 0 0")])];
+        let guilty = |some: &[Gesture]| {
+            let seen: Vec<_> = flat(some).iter().filter_map(touched).collect();
+            seen.iter().any(|t| t.0 == "PAD3" && t.1) && seen.iter().any(|t| t.0 == "L1" && t.1)
+        };
+        let least = shortest(two, None, 100, guilty);
+        let seen: Vec<_> = flat(&least).iter().filter_map(touched).collect();
+        assert_eq!(seen.iter().map(|t| (t.0.as_str(), t.1)).collect::<Vec<_>>(), vec![("PAD3", true), ("L1", true)], "{least:?}");
     }
 
     #[test]

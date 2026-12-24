@@ -34,7 +34,7 @@ impl Chance {
 
 pub struct Order<'a> {
     pub build: &'a Build, pub setup: Setup, pub ways: Vec<char>, pub map: Option<String>, pub seed: u64, pub runs: u64, pub seconds: u64, pub minutes: Option<u64>,
-    pub players: usize, pub results: &'a Path, pub again: String, pub limit_us: Option<f64>, pub plant: Option<Plant>, pub steps: Option<Vec<Step>>, pub reader: Option<Reader>,
+    pub players: usize, pub results: &'a Path, pub again: String, pub limit_us: Option<f64>, pub plant: Option<Plant>, pub steps: Option<Vec<Step>>, pub reader: Option<Reader>, pub only: Vec<String>,
 }
 
 impl Order<'_> {
@@ -124,9 +124,15 @@ pub fn plants(limited: bool, reads_the_glass: bool) -> Vec<Plant> {
     CHECKS.iter().filter(|c| (limited || **c != "longest") && (reads_the_glass || **c != "glass")).map(|check| Plant::Told(check, if matches!(*check, "hangs" | "key") { "U5" } else { "PAD3" }.into())).collect()
 }
 
+fn chosen_plants(limited: bool, reads_the_glass: bool, only: &[String]) -> Result<Vec<Plant>, String> {
+    let unknown: Vec<&str> = only.iter().map(String::as_str).filter(|name| !CHECKS.contains(name)).collect();
+    if !unknown.is_empty() { return Err(format!("--prove-only: {} is not a check", unknown.join(", "))); }
+    Ok(plants(limited, reads_the_glass).into_iter().filter(|plant| only.is_empty() || matches!(plant, Plant::Told(check, _) if only.iter().any(|name| name == check))).collect())
+}
+
 pub fn prove(order: &Order) -> Result<Vec<Value>, String> {
     std::fs::create_dir_all(order.results).map_err(|e| format!("{}: {e}", order.results.display()))?;
-    let plants = plants(order.limit_us.is_some(), order.reader.is_some());
+    let plants = chosen_plants(order.limit_us.is_some(), order.reader.is_some(), &order.only)?;
     let all = crate::crew::each(order.players, &plants, |plant| -> Result<Value, String> {
         let Plant::Told(check, control) = plant else { return Err("only planted answers are proved here".into()) };
         let way = if *check == "clock" { 'K' } else { order.ways[0] };
@@ -148,4 +154,16 @@ pub fn prove(order: &Order) -> Result<Vec<Value>, String> {
 
 pub fn proof_as_text(all: &[Value]) -> String {
     all.iter().map(|p| if p["shortest"].is_null() { format!("FAIL {}: {}\n", p["check"].as_str().unwrap_or(""), p["why"].as_str().unwrap_or("")) } else { format!("{} {}: found with seed {}, {} of {} gestures are enough\n", if p["right"] == true { "ok  " } else { "FAIL" }, p["check"].as_str().unwrap_or(""), p["seed"], p["shortest"], p["gestures"]) }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_proof_runs_only_the_checks_asked_for() {
+        assert_eq!(chosen_plants(true, true, &[]).unwrap().len(), CHECKS.len());
+        assert_eq!(chosen_plants(true, true, &["clock".into(), "pad".into()]).unwrap(), vec![Plant::Told("clock", "PAD3".into()), Plant::Told("pad", "PAD3".into())]);
+        assert!(chosen_plants(true, true, &["not-a-check".into()]).err().is_some_and(|why| why.contains("not-a-check")));
+    }
 }

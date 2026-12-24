@@ -37,5 +37,6 @@
 - The longest turn of the main loop is the longest time between two feeds of the watchdog from the second second on; a firmware that also feeds it elsewhere shows less.
 - Faults look at the machine between pieces of a run; the moment is exact to one instruction for planned ones, to 64 while a cut waits for a flash operation.
 - `random`: hands.rs plays (weights in hands.tsv, a row of the instrument's map.tsv by its name), truths.rs judges with named checks, shrink.rs makes a find short, written.rs writes it as a case, glass.rs asks the instrument's own reader of the screen. A firmware without `smk_sound` is judged only by missed blocks, pads too bright and halts.
+- `random prove` plants one fault for every check. `prove.yml` runs every check nightly, and on a push only the checks whose proving code changed: the check named in a changed truths.rs line, or all checks when shared proof code changed.
 - The hint for the next free pad (faint red) moves with what was touched last, so CLEAR ALL and `<` may leave it elsewhere; it is not compared.
 - The way back to V016 is judged as the order of writes the restore must keep (0x4000 erased first, written last) and what it must bring; eight faults planted into it are each named by their own line in every run of `flash --against`.
