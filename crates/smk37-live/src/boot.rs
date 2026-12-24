@@ -103,7 +103,7 @@ fn load(m: &mut Machine) -> Result<(), String> {
 
 pub fn install(m: &mut Machine, container: &[u8]) -> Result<(), String> {
     let mut flash = m.soc.flash.mem.to_vec();
-    lay_into(&mut flash, container)?;
+    if !container.is_empty() { lay_into(&mut flash, container)?; }
     m.soc.p33.burn_key(flash_key(&flash).ok_or("the flash names no chip key")?);
     m.soc.write32(FLASH_WINDOW_DECIPHERS, 0);
     m.soc.restore_sector(0, &flash);

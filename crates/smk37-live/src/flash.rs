@@ -43,6 +43,9 @@ const ADDRESS_AND_SUM: Span = 0xC0000..0xC000A;
 const STAGED_BY_OLDER_MELODEES: Span = 0xE0000..0xE5000;
 const STAGED_BY_V016_FOR_THEM: Span = 0xE6000..0xE9000;
 const HEARD_ABOVE: u32 = 200;
+const RAM_OF_A_BOOTLOADER: std::ops::Range<u32> = 0x01C0_1F00..0x01C0_8000;
+const RUNS: &str = "runs";
+const HALTS: &str = "halts";
 const LIT_PIXELS: usize = 1000;
 const NOTE_ON: u8 = 0x90;
 const BASS_KEY: u8 = 20;
@@ -92,7 +95,7 @@ impl Cuts {
 pub struct Order<'a> { pub build: &'a Build, pub against: Option<&'a str>, pub cuts: Cuts, pub players: usize, pub setup: Setup }
 
 #[derive(Default)]
-struct Part { title: String, facts: Vec<(&'static str, Value)>, checks: Vec<(String, bool)>, writes: Vec<(&'static str, Vec<Value>)> }
+struct Part { title: String, facts: Vec<(&'static str, Value)>, checks: Vec<(String, bool)>, writes: Vec<(&'static str, Vec<Value>)>, starts: Vec<Value> }
 
 impl Part {
     fn new(title: impl Into<String>) -> Part { Part { title: title.into(), ..Default::default() } }
@@ -255,6 +258,7 @@ const PAIRING_LEFT: &str = "ours leaves the pairing at 0xC0000 as it was";
 const CALIBRATION_LEFT: &str = "ours leaves the calibration at 0xC1000 as it was";
 const COPY_LEFT: &str = "ours leaves 0xFF000 to 0xFFFFF as it was";
 const NEVER_HALF: &str = "0x4000 is erased first and written last, so that nothing half restored starts";
+const ALREADY_RIGHT: &str = "the restore erases no sector that is already right";
 const RESTORED_LINES: [(&str, &[Span]); 9] = [
     ("the restore leaves the bootloader as it was", &[BOOTLOADER]),
     ("the restore brings all of V016's application", &[BODY]),
@@ -267,36 +271,67 @@ const RESTORED_LINES: [(&str, &[Span]); 9] = [
     ("the restore brings 0xFF000 to 0xFFFFF", &[CALIBRATION_COPY..FLASH]),
 ];
 
-const PLANTED: [PlantedFault; 8] = [
+const PLANTED: [PlantedFault; 15] = [
     PlantedFault { name: "one byte of the calibration changed after ours ran", named_by: CALIBRATION_LEFT, plant: |_, running, steps| (with_another_byte(running, 0xC1010), steps) },
     PlantedFault { name: "one byte of the pairing changed after ours ran", named_by: PAIRING_LEFT, plant: |_, running, steps| (with_another_byte(running, 0xC0003), steps) },
     PlantedFault { name: "one byte in 0xFF000 to 0xFFFFF changed after ours ran", named_by: COPY_LEFT, plant: |_, running, steps| (with_another_byte(running, 0xFF123), steps) },
-    PlantedFault { name: "the wheels missing after the restore", named_by: RESTORED_LINES[5].0, plant: |_, running, steps| (running.to_vec(), with_blank(steps, WHEELS_OF_THIS_KEYBOARD)) },
-    PlantedFault { name: "the mark missing after the restore", named_by: RESTORED_LINES[6].0, plant: |_, running, steps| (running.to_vec(), with_blank(steps, FIRST_STARTED_MARK)) },
+    PlantedFault { name: "the wheels missing after the restore", named_by: RESTORED_LINES[5].0, plant: |home, running, steps| (running.to_vec(), and_writes(steps, 0xC2000, blank_in(home, 0xC2000, WHEELS_OF_THIS_KEYBOARD))) },
+    PlantedFault { name: "the mark missing after the restore", named_by: RESTORED_LINES[6].0, plant: |home, running, steps| (running.to_vec(), and_writes(steps, 0xEA000, blank_in(home, 0xEA000, FIRST_STARTED_MARK))) },
     PlantedFault { name: "one sector of the application left as ours", named_by: RESTORED_LINES[1].0, plant: |home, running, steps| {
         let left = changed_in(BODY.start + SECTOR..BODY.end, home, running).into_iter().next();
         (running.to_vec(), steps.into_iter().filter(|s| Some(s.0) != left).collect())
     } },
     PlantedFault { name: "0x4000 not erased first", named_by: NEVER_HALF, plant: |_, running, steps| (running.to_vec(), steps[1..].to_vec()) },
-    PlantedFault { name: "one byte in 0xFF000 to 0xFFFFF changed by the restore", named_by: RESTORED_LINES[8].0, plant: |_, running, steps| {
-        let steps = steps.into_iter().map(|(at, content)| if at == CALIBRATION_COPY { (at, with_another_byte(&content, 0x123)) } else { (at, content) }).collect();
+    PlantedFault { name: "one byte in 0xFF000 to 0xFFFFF changed by the restore", named_by: RESTORED_LINES[8].0, plant: |home, running, steps| (running.to_vec(), and_writes(steps, 0xFF000, one_byte_off(home, 0xFF123))) },
+    PlantedFault { name: "one byte of the bootloader changed by the restore", named_by: RESTORED_LINES[0].0, plant: |home, running, steps| (running.to_vec(), and_writes(steps, 0x3000, one_byte_off(home, 0x3007))) },
+    PlantedFault { name: "a sector of the bootloader written again as it was", named_by: RESTORED_LINES[0].0, plant: |_, running, steps| (running.to_vec(), and_writes(steps, 0x3000, running[0x3000..0x4000].to_vec())) },
+    PlantedFault { name: "one byte of the maker's settings changed by the restore", named_by: RESTORED_LINES[2].0, plant: |home, running, steps| (running.to_vec(), and_writes(steps, 0x9D000, one_byte_off(home, 0x9D010))) },
+    PlantedFault { name: "one byte of the pairing changed by the restore", named_by: RESTORED_LINES[3].0, plant: |home, running, steps| (running.to_vec(), and_writes(steps, 0xC0000, one_byte_off(home, 0xC0003))) },
+    PlantedFault { name: "one byte of the calibration changed by the restore", named_by: RESTORED_LINES[4].0, plant: |home, running, steps| (running.to_vec(), and_writes(steps, 0xC1000, one_byte_off(home, 0xC1010))) },
+    PlantedFault { name: "one byte of the other data changed by the restore", named_by: RESTORED_LINES[7].0, plant: |home, running, steps| (running.to_vec(), and_writes(steps, 0xC5000, one_byte_off(home, 0xC5010))) },
+    PlantedFault { name: "the calibration written again as it was", named_by: ALREADY_RIGHT, plant: |_, running, mut steps| {
+        steps.insert(1, (0xC1000, running[0xC1000..0xC2000].to_vec()));
         (running.to_vec(), steps)
     } },
 ];
 
 fn with_another_byte(flash: &[u8], at: usize) -> Vec<u8> { let mut other = flash.to_vec(); other[at] ^= 0x5A; other }
 
-fn with_blank(steps: Vec<Laid>, span: Span) -> Vec<Laid> {
-    steps.into_iter().map(|(at, mut content)| {
-        for i in span.clone().filter(|i| (at..at + SECTOR).contains(i)) { content[i - at] = 0xFF; }
-        (at, content)
-    }).collect()
+fn one_byte_off(home: &[u8], at: usize) -> Vec<u8> { let from = at / SECTOR * SECTOR; with_another_byte(&home[from..from + SECTOR], at - from) }
+
+fn blank_in(home: &[u8], sector: usize, span: Span) -> Vec<u8> {
+    let mut content = home[sector..sector + SECTOR].to_vec();
+    content[span.start - sector..span.end - sector].fill(0xFF);
+    content
 }
 
-fn restoring(home: &[u8]) -> Vec<Laid> {
+fn and_writes(mut steps: Vec<Laid>, at: usize, content: Vec<u8>) -> Vec<Laid> {
+    steps.retain(|s| s.0 != at);
+    steps.insert(steps.len() - 1, (at, content));
+    steps
+}
+
+fn restoring(home: &[u8], now: &[u8]) -> Vec<Laid> {
     let first = RESTORED.start;
     let sector = |at: usize| (at, home[at..at + SECTOR].to_vec());
-    std::iter::once((first, vec![0xFF; SECTOR])).chain((first + SECTOR..FLASH).step_by(SECTOR).map(sector)).chain([sector(first)]).collect()
+    let differ = unlike(&(first + SECTOR..FLASH), home, now).into_iter().map(sector);
+    std::iter::once((first, vec![0xFF; SECTOR])).chain(differ).chain([sector(first)]).collect()
+}
+
+fn after_steps(flash: &[u8], steps: &[Laid]) -> Vec<u8> {
+    let mut now = flash.to_vec();
+    for step in steps { lay(&mut now, std::slice::from_ref(step)); }
+    now
+}
+
+fn written_though_right(ran: &[u8], steps: &[Laid]) -> Vec<usize> {
+    let mut now = ran.to_vec();
+    let mut told = vec![];
+    for (at, content) in steps {
+        if *at != RESTORED.start && RESTORED.contains(at) && now[*at..at + SECTOR] == content[..] { told.push(*at); }
+        lay(&mut now, &[(*at, content.clone())]);
+    }
+    told
 }
 
 fn unlike(span: &Span, a: &[u8], b: &[u8]) -> Vec<usize> {
@@ -307,12 +342,16 @@ fn unlike(span: &Span, a: &[u8], b: &[u8]) -> Vec<usize> {
 
 fn told_of_the_restore(home: &[u8], ran: &[u8], left: &[u8], steps: &[Laid]) -> Vec<(&'static str, Vec<usize>)> {
     let first = RESTORED.start;
-    let mut restored = ran.to_vec();
-    for step in steps { lay(&mut restored, std::slice::from_ref(step)); }
+    let restored = after_steps(ran, steps);
     let mut told: Vec<(&str, Vec<usize>)> = [(PAIRING_LEFT, 0xC0000..0xC1000), (CALIBRATION_LEFT, 0xC1000..0xC2000), (COPY_LEFT, CALIBRATION_COPY..FLASH)].into_iter().map(|(line, span)| (line, unlike(&span, home, left))).collect();
     let blank_until_the_end = steps.first().is_some_and(|s| s.0 == first && s.1.iter().all(|b| *b == 0xFF)) && steps.iter().skip(1).position(|s| s.0 == first) == steps.len().checked_sub(2);
     told.push((NEVER_HALF, if blank_until_the_end { vec![] } else { vec![first] }));
+    told.push((ALREADY_RIGHT, written_though_right(ran, steps)));
     told.extend(RESTORED_LINES.iter().map(|(line, spans)| (*line, spans.iter().flat_map(|span| unlike(span, home, &restored)).collect())));
+    if let Some((_, wrong)) = told.iter_mut().find(|t| t.0 == RESTORED_LINES[0].0) {
+        wrong.extend(steps.iter().map(|s| s.0).filter(|at| !RESTORED.contains(at)));
+        wrong.dedup();
+    }
     told
 }
 
@@ -332,7 +371,7 @@ fn curves_of_this_keyboard() -> Vec<u8> {
 const OURS: usize = 0;
 const STOCK: usize = 1;
 
-struct Beginning { part: Part, installed: Option<Installed>, running: Option<Vec<u8>> }
+struct Beginning { part: Part, cut: Option<Part>, installed: Option<Installed>, running: Option<Vec<u8>> }
 struct Loss { owner: bool, foreign: bool }
 struct Detour { via: usize, foreign: bool }
 struct Journey { foreign: bool, from: usize, to: usize, back: bool }
@@ -489,8 +528,9 @@ impl Bench {
     }
 
     fn restores(&self, home: &[u8], running: &[u8], foreign: bool, part: &mut Part) -> Result<(), String> {
-        part.fact("the_restore", "the backup from 0x4000 on laid sector by sector in the right order; no restore script is played");
-        let steps = restoring(home);
+        part.fact("the_restore", "the backup from 0x4000 on, only the sectors that differ, 0x4000 erased first and written last; no restore script is played");
+        let steps = restoring(home, running);
+        part.fact("sectors_the_restore_writes", steps.len() - 1);
         for (line, wrong) in told_of_the_restore(home, running, running, &steps) { part.expect(format!("{line} {}", sectors(wrong.clone())), wrong.is_empty()); }
         for fault in &PLANTED {
             let (left, planted) = (fault.plant)(home, running, steps.clone());
@@ -498,8 +538,7 @@ impl Bench {
             part.expect(format!("planted: {}, is named by \"{}\" alone, named by {named:?}", fault.name, fault.named_by), named == [fault.named_by]);
         }
         part.fact("faults_planted", PLANTED.len());
-        let mut restored = running.to_vec();
-        for step in &steps { lay(&mut restored, std::slice::from_ref(step)); }
+        let mut restored = after_steps(running, &steps);
         for start in ["first start after the restore", "second start after the restore"] {
             restored = self.boots(start, STOCK, &restored, foreign, part)?;
             let other = not_back(home, &restored);
@@ -508,8 +547,48 @@ impl Bench {
         Ok(())
     }
 
+    fn where_it_ends(&self, flash: &[u8], bootloader: &'static [u8]) -> String {
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
+            let mut k = Keyboard::on(&self.all[STOCK].package, Some(flash), Setup { bootloader: Some(bootloader), ..self.setup })?;
+            let halted = rest(&mut k, STARTED_AFTER_MS).err();
+            if let Some(why) = halted { return Ok(format!("{HALTS}: {why}")); }
+            let pc = k.m.cpu.pc;
+            let place = if RAM_OF_A_BOOTLOADER.contains(&pc) { "in the bootloader" } else { "outside the bootloader" };
+            Ok(match k.m.soc.usb.product().map(String::from) {
+                Some(name) if !update::who(&mut k)?.is_empty() => format!("{RUNS} as \"{name}\" and answers as V016 does"),
+                Some(name) => format!("waits on USB as \"{name}\", {place}"),
+                None => format!("waits, silent on USB, {place}, pc {pc:#010x}, {} resets", k.m.soc.resets),
+            })
+        }));
+        run.unwrap_or_else(|why| Err(crate::reason(why))).unwrap_or_else(|why| format!("{HALTS}: {why}"))
+    }
+
+    fn cut_while_restoring(&self, home: &[u8], running: &[u8], foreign: bool) -> Part {
+        let mut part = Part::new(format!("a restore cut on the way, {}", bootloader(foreign)));
+        let starts_with: &'static [u8] = if foreign { self.another_bootloader } else { &[] };
+        let steps = restoring(home, running);
+        let whole = self.where_it_ends(home, starts_with);
+        let can_start = whole.starts_with(RUNS);
+        part.fact("whole_v016", whole);
+        if foreign { part.expect("this bootloader starts a whole V016", can_start); }
+        for (cut, after) in [("after 0x4000 is erased", 1), ("in the middle", steps.len() / 2), ("just before 0x4000 is written", steps.len() - 1)] {
+            let half = after_steps(running, &steps[..after]);
+            let end = if can_start { self.where_it_ends(&half, starts_with) } else { "not started: this bootloader does not come up in the emulator".into() };
+            if can_start { part.expect(format!("cut {cut}, nothing half restored runs: {end}"), !end.starts_with(RUNS)); }
+            part.starts.push(json!({"cut": cut, "sectors_written": after - 1, "it": end}));
+            let again = restoring(home, &half);
+            let wrong: Vec<&str> = told_of_the_restore(home, &half, home, &again).into_iter().filter(|(_, wrong)| !wrong.is_empty()).map(|(line, _)| line).collect();
+            part.expect(format!("cut {cut}, the restore begins again and ends whole {wrong:?}"), wrong.is_empty());
+            let end = self.boots(&format!("V016 after a restore cut {cut} and begun again"), STOCK, &after_steps(&half, &again), foreign, &mut part);
+            if let Err(why) = end { part.expect(why, false); }
+        }
+        let starts = std::mem::take(&mut part.starts);
+        part.fact("starts", starts);
+        part
+    }
+
     fn begin(&self, foreign: bool) -> Beginning {
-        let mut b = Beginning { part: Part::new(format!("V016 to ours and restored, {}", bootloader(foreign))), installed: None, running: None };
+        let mut b = Beginning { part: Part::new(format!("V016 to ours and restored, {}", bootloader(foreign))), cut: None, installed: None, running: None };
         let end = self.begun(foreign, &mut b);
         b.part.ends(end);
         b
@@ -524,6 +603,7 @@ impl Bench {
         let running = self.boots("ours", OURS, new, foreign, &mut b.part)?;
         let running = self.stores_a_set(&running, foreign, &mut b.part)?;
         self.restores(&settled, &running, foreign, &mut b.part)?;
+        b.cut = Some(self.cut_while_restoring(&settled, &running, foreign));
         b.running = Some(running);
         Ok(())
     }
@@ -673,7 +753,7 @@ fn installs(order: &Order, folder: &str) -> Result<Vec<Part>, String> {
     let lost = crew::each(order.players, &losses, |l| bench.without_the_mark(l));
     let begun: Vec<Beginning> = crew::each(order.players, &[false, true], |foreign| bench.begin(*foreign)).into_iter().map(|b| b.unwrap_or_else(|why| {
         let (part, _) = failed("V016 to ours", why, ());
-        Beginning { part, installed: None, running: None }
+        Beginning { part, cut: None, installed: None, running: None }
     })).collect();
     let journeys: Vec<Journey> = [false, true].into_iter().flat_map(|foreign| {
         let others = STOCK + 1..bench.all.len();
@@ -688,6 +768,7 @@ fn installs(order: &Order, folder: &str) -> Result<Vec<Part>, String> {
     let detoured = crew::each(order.players, &detours, |d| bench.detour(d));
     for b in begun {
         parts.push(b.part);
+        parts.extend(b.cut);
         all.extend(b.installed);
     }
     parts.push(bench.in_one_keyboard());
@@ -724,7 +805,8 @@ mod tests {
         let mut running = home.clone();
         for b in &mut running[BODY] { *b ^= 0x11; }
         running[SETS_OF_OURS].fill(7);
-        let steps = restoring(&home);
+        let steps = restoring(&home, &running);
+        assert_eq!(steps.len(), 2 + (BODY.len() + SETS_OF_OURS.len()) / SECTOR - 1);
         assert!(told_of_the_restore(&home, &running, &running, &steps).iter().all(|(_, wrong)| wrong.is_empty()));
         for fault in &PLANTED {
             let (left, planted) = (fault.plant)(&home, &running, steps.clone());
