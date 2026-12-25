@@ -283,7 +283,9 @@ impl<'a> Stage<'a> {
         let Some(mut glass) = self.glass.take() else { return };
         match glass.look(&mut self.k) {
             Ok(wrong) if wrong.is_empty() && !self.planted("glass") => self.glass = Some(glass),
-            Ok(wrong) => { eprintln!("LAB glass, held {:?}", self.held); self.states("late"); self.wrong("glass", if wrong.is_empty() { "a contradiction was planted".into() } else { wrong.join("; ") }); }
+            Ok(wrong) => { eprintln!("LAB glass, held {:?}", self.held); self.states("late");
+                for n in 0..60 { self.k.wait(20); let now = glass.look(&mut self.k); let pads: Vec<String> = self.k.pads().iter().map(|c| format!("{c:06x}")).collect(); eprintln!("LAB after {} ms: {} pads {}", 20 * (n + 1), now.map(|w| w.first().cloned().unwrap_or_default().chars().take(110).collect::<String>()).unwrap_or_else(|w| w), pads.join(" ")); }
+                self.wrong("glass", if wrong.is_empty() { "a contradiction was planted".into() } else { wrong.join("; ") }); }
             Err(why) => self.wrong("glass", why),
         }
     }
