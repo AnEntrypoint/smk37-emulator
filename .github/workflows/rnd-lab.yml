@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: {one: ['S 11653840020', 'A 11653840019', 'S 11653860020']}
+      matrix: {one: ['K 11653820037', 'K 11653800021', 'M 11653820018', 'M 11653820034']}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
