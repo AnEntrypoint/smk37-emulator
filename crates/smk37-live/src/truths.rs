@@ -471,6 +471,22 @@ impl<'a> Stage<'a> {
         let pixel = |of: &Value, i: usize| of["still"][i].as_i64().unwrap_or(-1);
         let pixels = (0..stayed["still"].as_array().map_or(0, Vec::len)).filter(|i| pixel(&stayed, *i) >= 0 && pixel(&back, *i) >= 0 && pixel(&stayed, *i) != pixel(&back, *i)).count();
         if pixels > PIXELS_MAY_DIFFER { unlike.push(format!("{pixels} resting pixels of the screen differ")); }
+        if !unlike.is_empty() {
+            for (name, clears, wait) in [("stays", false, 0u64), ("stays 60 on", false, 60), ("stays 2000 on", false, 2000), ("stays 8000 on", false, 8000), ("back", true, 0), ("back 60 on", true, 60), ("back 2000 on", true, 2000), ("back 8000 on", true, 8000)] {
+                let v = read(self.copied(|s| {
+                    if clears { s.clear_all()?; s.pass(300)?; s.tap("UNDO")?; } else { s.pass(LONG_ENOUGH_TO_HOLD_MS + 360 + 460)?; }
+                    s.pass(wait)?;
+                    let mut line = String::new();
+                    for _ in 0..40 { s.pass(100)?; line += &format!("{:x}", s.k.pads().iter().map(|c| strongest(*c)).max().unwrap_or(0) / 16); }
+                    let shot = s.look_for_a_while()?;
+                    Ok(json!({"look": shot, "line": line}).to_string())
+                })?)?;
+                let look = read(v["look"].as_str().unwrap_or("{}").to_string())?;
+                let lamps: Vec<String> = BUTTONS.iter().map(|(name, id)| (name, look["lamps"][*id as usize].as_f64().unwrap_or(0.0))).filter(|l| l.1 > 0.01).map(|(name, v)| format!("{name}={v:.2}")).collect();
+                let pixels = (0..stayed["still"].as_array().map_or(0, Vec::len)).filter(|i| pixel(&stayed, *i) >= 0 && pixel(&look, *i) >= 0 && pixel(&stayed, *i) != pixel(&look, *i)).collect::<Vec<_>>();
+                eprintln!("LAB {name}: loud {:.0}, hues {}, lamps {}, pads {}, {} pixels unlike{}", look["loud"].as_f64().unwrap_or(0.0), look["hues"], lamps.join(" "), v["line"], pixels.len(), pixels.first().map_or(String::new(), |i| format!(" x {}..{} y {}..{}", pixels.iter().map(|i| i % 240).min().unwrap_or(0), pixels.iter().map(|i| i % 240).max().unwrap_or(0), i / 240, pixels.last().unwrap_or(&0) / 240)));
+            }
+        }
         if unlike.is_empty() { self.count("clears that came back the same"); } else { self.wrong("back", format!("after CLEAR ALL and <: {}", unlike.join("; "))); }
         Ok(())
     }
