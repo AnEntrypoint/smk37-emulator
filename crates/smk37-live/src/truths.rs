@@ -38,6 +38,7 @@ const A_BLOCK_AND_ONE: usize = 33;
 const LAMPS_THAT_CHANGE_KEYS: [&str; 5] = ["ARP", "REP", "SEQ", "FB", "KB"];
 const KEY_ANSWERS_US: f64 = 6000.0;
 const KEY_WATCHED_MS: u64 = 60;
+const COARSE: i32 = 256;
 const PAD_ANSWERS_MS: u64 = 60;
 const PAD_WATCHED_MS: u64 = 300;
 const NEXT_FREE_HINT: u32 = 0x0A0000;
@@ -627,7 +628,8 @@ fn centred(sound: &mut [f32]) {
 
 fn one_step_only(with: &[i32], without: &[i32]) -> bool {
     let steps = || with.iter().zip(without).map(|(a, b)| (a - b).abs()).filter(|step| *step > 0);
-    steps().max().unwrap_or(0) - steps().min().unwrap_or(0) <= 1
+    let (least, most) = (steps().min().unwrap_or(0), steps().max().unwrap_or(0));
+    most - least <= 1 || least >= COARSE && steps().all(|step| { let over = step % least; over <= 2 || least - over <= 2 })
 }
 
 fn loudest(sound: &[f32]) -> f32 { sound.iter().fold(0.0, |most, v| most.max(v.abs())) }
@@ -658,6 +660,8 @@ mod tests {
     fn a_sound_of_one_step_cannot_be_timed() {
         assert!(one_step_only(&[7, 8, 7, 6], &[7, 7, 7, 7]));
         assert!(one_step_only(&[0, 487, 0, 486], &[0, 0, 0, 0]));
+        assert!(one_step_only(&[0, 507, 1014, -507], &[0, 0, 0, 0]));
+        assert!(!one_step_only(&[0, 507, 800, -507], &[0, 0, 0, 0]));
         assert!(!one_step_only(&[0, 0, 0, 1, 2, 3], &[0, 0, 0, 0, 0, 0]));
         assert!(!one_step_only(&[0, 0, 469, 314], &[0, 0, 0, 0]));
     }
