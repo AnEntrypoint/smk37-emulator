@@ -12,11 +12,11 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: {one: ['K 9592040009', 'S 9592020008']}
+      matrix: {one: ['S 9592020008', 'K 94033560001']}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with: {repository: AnEntrypoint/SMK-420, path: smk420, ref: 6ca522695f901b3d4aee22b962f060aff42cae85}
+        with: {repository: AnEntrypoint/SMK-420, path: smk420, ref: 52dd66f59ae622903f30abd468840b96a68251b3}
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
