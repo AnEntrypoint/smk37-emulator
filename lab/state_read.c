@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <stddef.h>
 #include "../smk420/instrument/screen/agree.h"
 #include "../smk420/instrument/screen/far.h"
 static instrument_t a, b;
