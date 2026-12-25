@@ -56,7 +56,7 @@ fn shrunk(stage: &mut Stage, gestures: &[Gesture], check: &'static str, patience
 fn find(order: &Order, rules: &Rules, stage: &mut Stage, hands: &Hands, seed: u64, gestures: &[Gesture], told: Told) -> Value {
     let mut finds = vec![];
     for (n, wrong) in told.wrong.iter().enumerate() {
-        let least = if n < FINDS_SHRUNK_A_PLAY && order.steps.is_none() { shrunk(stage, gestures, wrong.check, order.patience()) } else { gestures.to_vec() };
+        let least = if n < FINDS_SHRUNK_A_PLAY && order.steps.is_none() && std::env::var("SMK37_WHOLE").is_err() { shrunk(stage, gestures, wrong.check, order.patience()) } else { gestures.to_vec() };
         let why = if order.steps.is_some() || least.len() == gestures.len() { wrong.why.clone() } else { stage.play(&least, Wish::just(wrong.check)).wrong.into_iter().find(|w| w.check == wrong.check).map_or(wrong.why.clone(), |w| w.why) };
         let name = format!("{}-{seed}-{}", wrong.check, rules.way.to_ascii_lowercase());
         let steps = kept(order.results.join(format!("random-{name}.steps")), crate::steps::write(&as_steps(rules, &least)));
