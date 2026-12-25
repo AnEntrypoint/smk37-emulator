@@ -87,6 +87,7 @@ impl Longest {
         if blocks == self.blocks + 1 {
             let ticks: Vec<u32> = sums.iter().zip(&self.sums).map(|(now, then)| now.wrapping_sub(*then)).collect();
             let (near, far) = busy_us(costs.names(), &ticks);
+            if near > 520.0 || far.unwrap_or(0.0) > 620.0 { eprintln!("LAB block at {} ms: near {near:.0} far {:.0}: {}", k.microseconds() / 1000, far.unwrap_or(0.0), costs.names().iter().zip(&ticks).filter(|t| *t.1 as f64 / TIMER_TICKS_A_MICROSECOND > 5.0).map(|t| format!("{} {:.0}", t.0, *t.1 as f64 / TIMER_TICKS_A_MICROSECOND)).collect::<Vec<_>>().join(", ")); }
             self.near = self.near.max(near);
             self.far = far.map(|v| v.max(self.far.unwrap_or(0.0)));
         }

@@ -272,6 +272,7 @@ impl<'a> Stage<'a> {
         if let Some(pad) = pads.iter().position(|c| strongest(*c) > BRIGHTEST_PAD) { self.wrong("bright", format!("pad {} shines with {}, more than {BRIGHTEST_PAD}", pad + 1, strongest(pads[pad]))); }
         if self.k.starved() > self.missed { self.wrong("missed", format!("{} blocks came too late for the converter", self.k.starved() - self.missed)); }
         let late = self.late_count().wrapping_sub(self.late);
+        if late > 0 && !self.told.has("late") && self.begun { eprintln!("LAB late at {now} ms, held {:?}", self.held); self.states("late"); }
         if late > 0 { self.wrong("late", format!("the firmware counted {late} late blocks")); }
         if let (Some(limit), Some(longest)) = (self.rules.limit_us, self.meter.as_ref().map(Meter::longest_us)) { if longest > limit { self.wrong("longest", format!("a block took {longest:.0} us, more than {limit:.0}")); } }
         self.look_at_the_flash(now);
