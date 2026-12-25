@@ -393,6 +393,10 @@ impl<'a> Stage<'a> {
                     let after = (at / 2) as f64 / FRAMES_A_MICROSECOND - gap_us as f64;
                     if after > KEY_ANSWERS_US {
                         let loudest = |sound: &[i32]| sound.iter().map(|v| v.abs()).max().unwrap_or(0);
+                        let steps: Vec<String> = with.chunks(88).zip(without.chunks(88)).take(60).map(|(a, b)| a.iter().zip(b).map(|(x, y)| (x - y).abs()).max().unwrap_or(0).to_string()).collect();
+                        let there: Vec<String> = without.chunks(88).take(60).map(|a| loudest(a).to_string()).collect();
+                        eprintln!("LAB key {control} gap {gap_us} us, held {:?}, apart a ms: {}; without it: {}", self.held, steps.join(" "), there.join(" "));
+                        self.states("late");
                         self.wrong("key", format!("{control} sounds {:.1} ms after its second contact; {} loud with it in the first {KEY_WATCHED_MS} ms, {} without, {} apart at most", after / 1000.0, loudest(&with), loudest(&without), with.iter().zip(&without).map(|(a, b)| (a - b).abs()).max().unwrap_or(0)));
                     } else { self.count("keys that answered in time"); }
                 }
