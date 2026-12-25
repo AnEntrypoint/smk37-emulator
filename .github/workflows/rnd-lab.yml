@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with: {repository: AnEntrypoint/SMK-420, path: smk420, ref: e049e16665d321773366745f04f22bf1f6827730}
+        with: {repository: AnEntrypoint/SMK-420, path: smk420, ref: c6d97ad3ddcbb0186b95e20f46f309964df02812}
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
