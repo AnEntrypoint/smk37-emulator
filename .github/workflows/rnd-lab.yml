@@ -29,6 +29,7 @@ jobs:
       - run: |
           set -- ${{ matrix.one }}
           sudo apt-get update -q > /dev/null; sudo apt-get install -yq gcc-multilib > /dev/null
+          sed -i 's/picked_loop, picked_was,/picked_loop,/; s/i->picked_was/i->picked_drum/g' smk420/instrument/controls/instrument.h
           gcc -m32 -std=gnu11 -O2 -w -static -o glass_read smk420/instrument/screen/glass_read.c -lm
           gcc -m32 -std=gnu11 -O1 -w -static -o state_read lab/state_read.c -lm
           SMK37_BACK=1 target/release/smk37 "$RUNNER_TEMP/firmware" random --glass "$PWD/glass_read" --map smk420/instrument/cases/map.tsv --out "$RUNNER_TEMP/o1" --setup $1 --seed $2 --seconds 60 2>&1 | grep -E "FAIL|right|rror|^LAB" | sed 's/SHOT.*//' || true
