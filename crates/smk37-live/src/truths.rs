@@ -471,7 +471,7 @@ impl<'a> Stage<'a> {
         let pixel = |of: &Value, i: usize| of["still"][i].as_i64().unwrap_or(-1);
         let pixels = (0..stayed["still"].as_array().map_or(0, Vec::len)).filter(|i| pixel(&stayed, *i) >= 0 && pixel(&back, *i) >= 0 && pixel(&stayed, *i) != pixel(&back, *i)).count();
         if pixels > PIXELS_MAY_DIFFER { unlike.push(format!("{pixels} resting pixels of the screen differ")); }
-        if !unlike.is_empty() {
+        if !unlike.is_empty() && std::env::var("SMK37_BACK").is_ok() {
             for (name, clears, wait) in [("stays", false, 0u64), ("stays 60 on", false, 60), ("stays 2000 on", false, 2000), ("stays 8000 on", false, 8000), ("back", true, 0), ("back 60 on", true, 60), ("back 2000 on", true, 2000), ("back 8000 on", true, 8000)] {
                 let v = read(self.copied(|s| {
                     if clears { s.clear_all()?; s.pass(300)?; s.tap("UNDO")?; } else { s.pass(LONG_ENOUGH_TO_HOLD_MS + 360 + 460)?; }

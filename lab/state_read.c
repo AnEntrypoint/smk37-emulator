@@ -47,6 +47,14 @@ static void rig_says(const snd_rig_t *r)
     for (uint32_t n = 0; n < sizeof r->pulse / 4u; n++) printf(" %.4f", (double)((const float *)&r->pulse)[n]);
     printf("\n");
     for (uint32_t d = 0; d < SND_DRUMS; d++) { const snd_drum_voice_t *v = &r->drums.voice[d]; if (v->sounds || v->loud > 0 || v->gain > 0) printf("LAB  drum %u sounds %u loud %.6f air %.6f gain %.4f ringing %.4f last %.6f body %.6f choke %.5f swell %.4f\n", d, v->sounds, (double)v->loud, (double)v->air, (double)v->gain, (double)v->ringing, (double)v->last, (double)v->body, (double)v->choke, (double)v->swell); }
+    for (uint32_t d = 0; d < SND_DRUMS; d++) { const snd_drum_voice_t *v = &r->drums.voice[d]; if (!v->sounds) continue;
+        printf("LAB  drum %u is %s", d, v->of ? "of a kit" : "of none"); printf(" target"); for (uint32_t c = 0; c < SND_DRUM_CONTROLS; c++) printf(" %.4f", (double)v->target[c]);
+        printf(" heard"); for (uint32_t c = 0; c < SND_DRUM_CONTROLS; c++) printf(" %.4f", (double)v->heard[c]);
+        printf("\nLAB   goal"); for (uint32_t c = 0; c < SND_DRUM_RAMPS; c++) printf(" %.6f", (double)v->plan.goal[c]);
+        printf(" ramp"); for (uint32_t c = 0; c < SND_DRUM_RAMPS; c++) printf(" %.6f", (double)v->ramp[c]);
+        printf("\nLAB   colour %.9f %.9f band %.6f %.6f drop %.6f snap %.6f velocity %.4f noise %.4f click %.4f planned %x fresh %u looped %u turned %u moving %u rises %u group %u shaped %u leaves %u late %u other %u burst %u phase %u\n", (double)v->colour[0], (double)v->colour[1], (double)v->band[0], (double)v->band[1], (double)v->drop, (double)v->snap, (double)v->velocity, (double)v->plan.noise, (double)v->plan.click, v->planned, v->fresh, v->looped, v->turned, v->moving, v->rises, v->group, v->shaped, v->leaves, v->late, v->other, v->burst_left, v->phase);
+        printf("LAB   falls"); for (uint32_t f = 0; f < 6u; f++) printf(" %.9f/%.9f", (double)v->plan.each[f], (double)v->plan.falls[f][2]); printf(" live %u crowded %u dull %x making %u hurried %u now %u when %u\n", r->drums.live, r->drums.crowded, r->drums.dull, r->drums.making, r->drums.hurried, r->drums.now, v->when);
+    }
     printf("LAB  rumble %.4f %.4f sounding %x used %x %x\n", (double)r->drums.rumble.amount, (double)r->drums.rumble.heard, r->drums.sounding, r->drums.used[0], r->drums.used[1]);
 }
 static void loop_says(const instrument_t *i, uint32_t pad)
