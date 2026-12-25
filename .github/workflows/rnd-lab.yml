@@ -1,0 +1,28 @@
+name: rnd-lab
+on:
+  push:
+    branches: ['finish/rnd-lab*']
+permissions: {contents: read, actions: read}
+concurrency: {group: 'rnd-lab-${{ github.ref }}', cancel-in-progress: false}
+env: {GH_TOKEN: '${{ github.token }}'}
+jobs:
+  lab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix: {one: [hangs, back]}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with: {repository: AnEntrypoint/SMK-420, path: smk420, sparse-checkout: instrument/cases}
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: random-none
+          restore-keys: random-${{ hashFiles('Cargo.lock') }}-
+      - run: cargo build --release --locked -p smk37-live && pip3 install --break-system-packages -q numpy
+      - run: gh run download 51722418140 --repo AnEntrypoint/SMK-420 -n firmware -D "$RUNNER_TEMP/firmware"
+      - run: MAP=smk420/instrument/cases/map.tsv python3 lab/ddmin.py target/release/smk37 "$RUNNER_TEMP/firmware" S 63358600004 ${{ matrix.one }} 60

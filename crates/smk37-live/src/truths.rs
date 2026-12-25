@@ -451,6 +451,17 @@ impl<'a> Stage<'a> {
         if !(1.0 / LOUDNESS_MAY_DIFFER..LOUDNESS_MAY_DIFFER).contains(&(is / was)) { unlike.push(format!("the sound was {was:.0} loud and is {is:.0}")); }
         let pixel = |of: &Value, i: usize| of["still"][i].as_i64().unwrap_or(-1);
         let pixels = (0..stayed["still"].as_array().map_or(0, Vec::len)).filter(|i| pixel(&stayed, *i) >= 0 && pixel(&back, *i) >= 0 && pixel(&stayed, *i) != pixel(&back, *i)).count();
+        if pixels > 0 && self.only.is_some() {
+            let wide = picture::screen_rgb(&self.k).len() / 3 / 240;
+            let wide = if wide == 0 { 240 } else { wide };
+            let at: Vec<(usize, usize)> = (0..stayed["still"].as_array().map_or(0, Vec::len)).filter(|i| pixel(&stayed, *i) >= 0 && pixel(&back, *i) >= 0 && pixel(&stayed, *i) != pixel(&back, *i)).map(|i| (i % 240, i / 240)).collect();
+            let (x0, x1, y0, y1) = (at.iter().map(|p| p.0).min().unwrap_or(0), at.iter().map(|p| p.0).max().unwrap_or(0), at.iter().map(|p| p.1).min().unwrap_or(0), at.iter().map(|p| p.1).max().unwrap_or(0));
+            eprintln!("back differs in x {x0}-{x1} y {y0}-{y1}, pixels {}, wide {wide}", stayed["still"].as_array().map_or(0, Vec::len));
+            for (what, one) in [("stayed", &stayed), ("back", &back)] {
+                eprintln!("{what}:");
+                for y in (y0.saturating_sub(4)..=(y1 + 4)).step_by(2) { eprintln!("{}", (x0.saturating_sub(4)..=(x1 + 4).min(239)).map(|x| match pixel(one, y * 240 + x) { -1 => '~', 0 => '.', v if v & 0x808080 != 0 => '#', _ => '+' }).collect::<String>()); }
+            }
+        }
         if pixels > PIXELS_MAY_DIFFER { unlike.push(format!("{pixels} resting pixels of the screen differ")); }
         if unlike.is_empty() { self.count("clears that came back the same"); } else { self.wrong("back", format!("after CLEAR ALL and <: {}", unlike.join("; "))); }
         Ok(())
@@ -471,7 +482,7 @@ impl<'a> Stage<'a> {
         if left > quiet {
             let lit: Vec<&str> = BUTTONS.iter().filter(|b| self.lamps[b.1 as usize] >= LAMP_LIT).map(|b| b.0).collect();
             self.wrong("hangs", format!("{} s after all was let go and cleared it still sounds, {left} loud; lit are {}", LONGEST_TAIL_MS / 1000, lit.join(" ")));
-            if self.only.is_none() {
+            if self.only.is_none() || std::env::var("SMK37_ONLY").is_ok() {
                 self.kept = Some(vec![]);
                 self.pass(COMPARED_MS)?;
                 let _ = std::fs::write(self.rules.folder.join(format!("random-hangs-{:08x}.wav", self.sum as u32)), crate::wav::file(&self.kept.take().unwrap_or_default(), 2, WAV_RATE));

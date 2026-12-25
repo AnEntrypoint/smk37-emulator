@@ -56,7 +56,7 @@ fn shrunk(stage: &mut Stage, gestures: &[Gesture], check: &'static str, patience
 fn find(order: &Order, rules: &Rules, stage: &mut Stage, hands: &Hands, seed: u64, gestures: &[Gesture], told: Told) -> Value {
     let mut finds = vec![];
     for (n, wrong) in told.wrong.iter().enumerate() {
-        let least = if n < FINDS_SHRUNK_A_PLAY && order.steps.is_none() { shrunk(stage, gestures, wrong.check, order.patience()) } else { gestures.to_vec() };
+        let least = if n < FINDS_SHRUNK_A_PLAY && order.steps.is_none() && std::env::var("SMK37_ONLY").is_err() { shrunk(stage, gestures, wrong.check, order.patience()) } else { gestures.to_vec() };
         let why = if order.steps.is_some() || least.len() == gestures.len() { wrong.why.clone() } else { stage.play(&least, Wish::just(wrong.check)).wrong.into_iter().find(|w| w.check == wrong.check).map_or(wrong.why.clone(), |w| w.why) };
         let name = format!("{}-{seed}-{}", wrong.check, rules.way.to_ascii_lowercase());
         let steps = kept(order.results.join(format!("random-{name}.steps")), crate::steps::write(&as_steps(rules, &least)));
@@ -87,7 +87,8 @@ pub fn run(order: &Order) -> Result<Vec<Value>, String> {
                 None => hands.play(seed, order.seconds),
             };
             let stage = match stages.entry(which) { std::collections::btree_map::Entry::Occupied(kept) => kept.into_mut(), std::collections::btree_map::Entry::Vacant(empty) => empty.insert(Stage::begin(rules)?) };
-            let wish = if order.steps.is_some() { Wish { every_press: true, ..Wish::EVERYTHING } } else { Wish::EVERYTHING };
+            let only: Option<&'static str> = std::env::var("SMK37_ONLY").ok().and_then(|w| CHECKS.iter().copied().find(|c| *c == w));
+            let wish = if let Some(check) = only { Wish::just(check) } else if order.steps.is_some() { Wish { every_press: true, ..Wish::EVERYTHING } } else { Wish::EVERYTHING };
             let told = stage.play(&gestures, wish);
             let one = find(order, rules, stage, &hands, seed, &gestures, told);
             eprintln!("{}", line_of(&one));
