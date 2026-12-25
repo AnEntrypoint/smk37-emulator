@@ -477,6 +477,7 @@ impl<'a> Stage<'a> {
                     if clears { s.clear_all()?; s.pass(300)?; s.tap("UNDO")?; } else { s.pass(LONG_ENOUGH_TO_HOLD_MS + 360 + 460)?; }
                     s.pass(wait)?;
                     let mut line = String::new();
+                    s.states(&name.replace(' ', "_"));
                     for _ in 0..40 { s.pass(100)?; line += &format!("{:x}", s.k.pads().iter().map(|c| strongest(*c)).max().unwrap_or(0) / 16); }
                     let shot = s.look_for_a_while()?;
                     Ok(json!({"look": shot, "line": line}).to_string())
@@ -525,6 +526,7 @@ impl<'a> Stage<'a> {
         else if left > quiet {
             let lit: Vec<&str> = BUTTONS.iter().filter(|b| self.lamps[b.1 as usize] >= LAMP_LIT).map(|b| b.0).collect();
             self.wrong("hangs", format!("{} s after all was let go and cleared it still sounds, {left} loud; lit are {}", LONGEST_TAIL_MS / 1000, lit.join(" ")));
+            self.states("hangs");
             for act in ["nothing", "PLAY", "FX", "GLOBE", "BT", "UNDO", "KB", "FB", "PATCH", "SEQ", "OUT", "clear", "backplay"] {
                 let told = self.copied(|s| {
                     match act { "nothing" => {}, "clear" => s.clear_all()?, "backplay" => { s.press("UNDO", true)?; s.pass(60)?; s.tap("PLAY")?; s.press("UNDO", false)?; }, name => s.tap(name)? }
@@ -546,6 +548,14 @@ impl<'a> Stage<'a> {
         let on: Vec<String> = self.notes.sounding.keys().map(|(port, channel, note)| format!("note {note} on channel {} of {port}", channel + 1)).collect();
         if on.is_empty() { self.count("ends with every note off"); } else { self.wrong("notes", format!("never ended: {}", on.join(", "))); }
         Ok(())
+    }
+
+    fn states(&mut self, tag: &str) {
+        for name in ["instrument", "rig"] {
+            let (Some(at), Some(size)) = (self.rules.build.symbol(name), self.rules.build.size_of(name)) else { eprintln!("LAB no symbol {name}"); continue };
+            let bytes: Vec<u8> = (0..size).map(|i| self.k.m.soc.read8(at + i)).collect();
+            let _ = std::fs::write(self.rules.folder.join(format!("state-{tag}-{name}.bin")), bytes);
+        }
     }
 
     fn loudest_in(&mut self, for_ms: u64) -> Result<u32, String> {

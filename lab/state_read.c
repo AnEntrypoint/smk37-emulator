@@ -1,0 +1,73 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include "../smk420/instrument/screen/agree.h"
+#include "../smk420/instrument/screen/far.h"
+static instrument_t a, b;
+static snd_rig_t r, q;
+static void load(const char *of, const char *what, void *to, size_t size)
+{
+    char path[600];
+    snprintf(path, sizeof path, "%s-%s.bin", of, what);
+    FILE *f = fopen(path, "rb");
+    size_t got = f ? fread(to, 1, size, f) : 0;
+    if (f) { char one; if (got != size || fread(&one, 1, 1, f)) printf("LAB size of %s is not %u\n", path, (unsigned)size); fclose(f); } else printf("LAB no %s\n", path);
+}
+static void one(const instrument_t *i, const snd_rig_t *r)
+{
+    printf("LAB ms %u bpm %u sound %u arps %x repeats %u again %u sustain %u acting %u swapped %u stopped %u take %u soundings %u bring %u store %u kit %d\n", i->ms, i->beat.bpm, i->now.sound, i->now.arps, i->now.repeats, i->again_on, i->sustain, i->acting, i->swapped, i->loops.stopped, i->loops.take, i->loops.soundings, i->bring.state, i->store.state, i->now.value[0][J_KIT]);
+    for (uint32_t s = 0; s < SOUND_COUNT; s++) printf("LAB  sound %u is %d reverb %d delay %d feedback %d sustained %08x %08x %08x %08x latch %d\n", s, i->now.value[s][J_SOUND], i->now.value[s][J_REVERB], i->now.value[s][J_DELAY], i->now.value[0][J_FEEDBACK], i->sustained[s < SOUND_DRUMS ? s : 0][0], i->sustained[s < SOUND_DRUMS ? s : 0][1], i->sustained[s < SOUND_DRUMS ? s : 0][2], i->sustained[s < SOUND_DRUMS ? s : 0][3], i->now.value[s][J_ARP_LATCH]);
+    for (uint32_t n = 0; n < i->loops.soundings; n++) printf("LAB  sounding part %u note %u pad %u off in %d\n", i->loops.sounding[n].part, i->loops.sounding[n].note, i->loops.sounding[n].pad, (int)(i->loops.sounding[n].off - instrument_tick(i)));
+    for (uint32_t k = 0; k < KEY_COUNT; k++) if (i->key[k].count) printf("LAB  key %u holds %u notes of %u, first %u\n", k, i->key[k].count, i->key[k].sound, i->key[k].note[0]);
+    for (uint32_t p = 0; p < PHRASE_PLAYERS; p++) if (i->phrases[p].on) printf("LAB  phrase player %u on, key %u sound %u\n", p, i->phrases[p].key, i->phrases[p].sound);
+    for (uint32_t n = 0; n < LATER_COUNT; n++) if (i->later[n].waits) printf("LAB  later part %u note %u velocity %u in %d\n", i->later[n].part, i->later[n].note, i->later[n].velocity, (int)(i->later[n].tick - instrument_tick(i)));
+    for (uint32_t past = 0; past < 2u; past++) for (uint32_t k = 0; k < SND_KINDS; k++) {
+        const snd_part_t *p = past ? &r->past[k] : &r->part[k];
+        printf("LAB  %s part %u: count %u held %u keys", past ? "past" : "the", k, p->count, p->held);
+        for (uint32_t n = 0; n < p->held; n++) printf(" %u/%u", p->keys[n], p->holds[n]);
+        printf(", sustain %.3f mono %u\n", (double)p->patch.sustain, p->patch.mono);
+    }
+    for (uint32_t n = 0; n < SND_NOTES; n++) { const snd_voice_t *v = &r->voices[n]; if (v->gate || v->part_of_loud || v->loud > 0.0f) printf("LAB  voice %u key %u gate %u source %u wait %u stage %u loud %.4f open %.4f held_for %.3f old %u leaves %u age %u\n", n, v->key, v->gate, v->source, v->wait, v->part_of_loud, (double)v->loud, (double)v->open, (double)v->held_for, v->old, v->leaves, (unsigned)v->age); }
+    printf("LAB  reverb frozen %u/%u delay held %u feedback %.3f/%.3f still %u seconds %.3f thrown", r->reverb.frozen, r->reverb.asked.frozen, r->delay.held, (double)r->delay.target[SND_DELAY_FEEDBACK], (double)r->delay.heard[SND_DELAY_FEEDBACK], r->delay.still, (double)r->delay.seconds);
+    for (uint32_t t = 0; t < SND_TRACKS; t++) printf(" %x", r->thrown[t]);
+    printf(", cloud %.3f shimmer %.3f noise %.3f\n", (double)r->cloud, (double)r->shimmer, (double)r->noise);
+}
+static void loop_says(const instrument_t *i, uint32_t pad)
+{
+    const loop_t *p = &i->loops.loop[pad];
+    printf("LAB   loop %u state %u content %u copied %u room %u length %u quantise %u swing %u speed %d transpose %d held %d since %d before %d start %u born %u chain %u waits %u turn in %d changes %u own", pad + 1, p->state, p->content, p->copied, p->room, p->note_length, p->quantise, p->swing, p->speed, p->transpose, p->held, (int)(instrument_tick(i) - p->origin), (int)(instrument_tick(i) - p->before), p->start, p->born, p->chain, i->loops.waits >> pad & 1u, (int)(i->loops.turn_at[pad] - instrument_tick(i)), i->loops.changes >> pad & 1u);
+    for (uint32_t o = 0; o < OWN_COUNT; o++) printf(" %d", p->own[o]);
+    printf("\n");
+}
+static void line_says(const instrument_t *i, const line_t *e)
+{
+    printf("LAB   line key %u pad %u state %u born %u gone %u woke %u slept %u kept %u loop_born %u nodes %u span %u live %d before %d out %d touched %u taking %u\n", e->key, e->pad + 1, e->state, e->born, e->gone, e->woke, e->slept, e->kept, e->loop_born, e->nodes, e->span, e->live, e->before, e->out, e->touched, e->taking);
+}
+static void two(void)
+{
+    printf("LAB ms %u %u stopped %u %u step %u %u swapped %u %u backs %u %u changes %u %u automation %u %u\n", a.ms, b.ms, a.loops.stopped, b.loops.stopped, a.loops.step, b.loops.step, a.swapped, b.swapped, a.loops.backs, b.loops.backs, a.changes, b.changes, a.automation, b.automation);
+    for (uint32_t s = 0; s < SOUND_COUNT; s++) for (uint32_t j = 0; j < J_COUNT; j++) if (a.now.value[s][j] != b.now.value[s][j]) printf("LAB  sound %u job %u %s: %d and %d, rests at %d\n", s, j, JOB[j].name, a.now.value[s][j], b.now.value[s][j], set_base(&a.now, s, j));
+    for (uint32_t d = 0; d < KIT_DRUMS; d++) for (uint32_t c = 0; c < CONTROL_COUNT; c++) if (a.now.drum[d][c] != b.now.drum[d][c]) printf("LAB  drum %u control %u: %d and %d\n", d, c, a.now.drum[d][c], b.now.drum[d][c]);
+    if (memcmp(&a.now.playing, &b.now.playing, sizeof a.now - offsetof(set_t, playing))) printf("LAB  the rest of the set differs: arps %x %x chords %x %x repeats %u %u\n", a.now.arps, b.now.arps, a.now.chords, b.now.chords, a.now.repeats, b.now.repeats);
+    for (uint32_t pad = 0; pad < LOOP_COUNT; pad++) {
+        loop_t x = a.loops.loop[pad], y = b.loops.loop[pad];
+        int waits = ((a.loops.waits ^ b.loops.waits) >> pad | (a.loops.changes ^ b.loops.changes) >> pad) & 1u;
+        x.origin = y.origin; x.before = y.before; x.chain = y.chain;
+        if (waits || memcmp(&x, &y, sizeof x)) { loop_says(&a, pad); loop_says(&b, pad); }
+    }
+    for (uint32_t n = 0; n < LINE_COUNT; n++) {
+        const line_t *e = &a.lines.line[n], *o = lines_find(&b.lines, e->key);
+        if (e->state != LINE_ON) continue;
+        if (!o) { printf("LAB  a line that does not come back:\n"); line_says(&a, e); for (uint32_t m = 0; m < LINE_COUNT; m++) if (b.lines.line[m].state && b.lines.line[m].key == e->key) line_says(&b, &b.lines.line[m]); }
+        else if (o->span != e->span || o->nodes != e->nodes || o->pad != e->pad) { printf("LAB  a line that is another:\n"); line_says(&a, e); line_says(&b, o); }
+        else if (value_at(&a, e->key) != value_at(&b, e->key)) { printf("LAB  a line with another value %d and %d:\n", value_at(&a, e->key), value_at(&b, e->key)); line_says(&a, e); line_says(&b, o); }
+    }
+    for (uint32_t n = 0; n < LINE_COUNT; n++) if (b.lines.line[n].state == LINE_ON && !lines_find(&a.lines, b.lines.line[n].key)) { printf("LAB  a line that was not there:\n"); line_says(&b, &b.lines.line[n]); }
+}
+int main(int count, char **words)
+{
+    load(words[1], "instrument", &a, sizeof a); load(words[1], "rig", &r, sizeof r);
+    if (count < 3) { one(&a, &r); return 0; }
+    load(words[2], "instrument", &b, sizeof b); load(words[2], "rig", &q, sizeof q);
+    two();
+    return 0;
+}

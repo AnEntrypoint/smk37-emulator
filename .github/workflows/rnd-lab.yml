@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: {one: ['A 76816820007', 'M 76816820026', 'S 76816800012', 'K 76816800001', 'S 76816800024', 'K 76816860005', 'S 76816860016']}
+      matrix: {one: ['S 76816800012', 'S 76816800024', 'K 76816860005', 'S 76816860016']}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -28,6 +28,8 @@ jobs:
       - run: gh run download 51758108137 --repo AnEntrypoint/SMK-420 -n firmware -D "$RUNNER_TEMP/firmware"
       - run: |
           set -- ${{ matrix.one }}
-          glass=
-          if [ -n "${3:-}" ]; then sudo apt-get update -q > /dev/null; sudo apt-get install -yq gcc-multilib > /dev/null; python3 lab/patch.py; gcc -m32 -std=gnu11 -O2 -w -static -o glass_read smk420/instrument/screen/glass_read.c -lm; glass="--glass $PWD/glass_read"; fi
-          target/release/smk37 "$RUNNER_TEMP/firmware" random $glass --map smk420/instrument/cases/map.tsv --out "$RUNNER_TEMP/o1" --setup $1 --seed $2 --seconds 60 2>&1 | grep -E "^LAB|FAIL|right|rror" || true
+          sudo apt-get update -q > /dev/null; sudo apt-get install -yq gcc-multilib > /dev/null
+          gcc -m32 -std=gnu11 -O1 -w -static -o state_read lab/state_read.c -lm
+          target/release/smk37 "$RUNNER_TEMP/firmware" random --map smk420/instrument/cases/map.tsv --out "$RUNNER_TEMP/o1" --setup $1 --seed $2 --seconds 60 2>&1 | grep -E "^LAB|FAIL|right|rror" | sed 's/SHOT.*//' || true
+          for f in $(find "$RUNNER_TEMP/o1" -name "state-hangs-instrument.bin"); do ./state_read "${f%-instrument.bin}"; done
+          for f in $(find "$RUNNER_TEMP/o1" -name "state-stays-instrument.bin"); do ./state_read "${f%-instrument.bin}" "$(dirname "$f")/state-back"; echo "LAB later"; ./state_read "$(dirname "$f")/state-stays_2000_on" "$(dirname "$f")/state-back_2000_on"; done
