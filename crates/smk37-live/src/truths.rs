@@ -283,7 +283,7 @@ impl<'a> Stage<'a> {
         let Some(mut glass) = self.glass.take() else { return };
         match glass.look(&mut self.k) {
             Ok(wrong) if wrong.is_empty() && !self.planted("glass") => self.glass = Some(glass),
-            Ok(wrong) => { self.wrong("glass", if wrong.is_empty() { "a contradiction was planted".into() } else { wrong.join("; ") }); }
+            Ok(wrong) => { eprintln!("LAB glass, held {:?}", self.held); self.states("late"); self.wrong("glass", if wrong.is_empty() { "a contradiction was planted".into() } else { wrong.join("; ") }); }
             Err(why) => self.wrong("glass", why),
         }
     }
