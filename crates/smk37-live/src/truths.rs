@@ -499,6 +499,18 @@ impl<'a> Stage<'a> {
         if left > quiet {
             let lit: Vec<&str> = BUTTONS.iter().filter(|b| self.lamps[b.1 as usize] >= LAMP_LIT).map(|b| b.0).collect();
             self.wrong("hangs", format!("{} s after all was let go and cleared it still sounds, {left} loud; lit are {}", LONGEST_TAIL_MS / 1000, lit.join(" ")));
+            for act in ["nothing", "PLAY", "FX", "GLOBE", "BT", "UNDO", "KB", "FB", "PATCH", "SEQ", "OUT", "clear", "backplay"] {
+                let told = self.copied(|s| {
+                    match act { "nothing" => {}, "clear" => s.clear_all()?, "backplay" => { s.press("UNDO", true)?; s.pass(60)?; s.tap("PLAY")?; s.press("UNDO", false)?; }, name => s.tap(name)? }
+                    s.pass(500)?;
+                    let rgb = picture::screen_rgb(&s.k);
+                    let shot: String = (0..120 * 120).map(|i| { let at = (i / 120 * 2 * 240 + i % 120 * 2) * 3; format!("{:x}", (rgb[at] as u32 + rgb[at + 1] as u32 + rgb[at + 2] as u32) / 3 / 16) }).collect();
+                    s.pass(4000)?;
+                    let lit: Vec<&str> = BUTTONS.iter().filter(|b| s.lamps[b.1 as usize] >= LAMP_LIT).map(|b| b.0).collect();
+                    Ok(format!("{} loud, lit {}, pads {}, SHOT {shot}", s.loudest_lately(), lit.join(" "), s.k.pads().iter().filter(|c| strongest(**c) > FAINT_PAD).count()))
+                })?;
+                eprintln!("LAB {act}: {told}");
+            }
             if self.only.is_none() {
                 self.kept = Some(vec![]);
                 self.pass(COMPARED_MS)?;
