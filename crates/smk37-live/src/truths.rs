@@ -473,7 +473,12 @@ impl<'a> Stage<'a> {
             eprintln!("back differs in x {x0}-{x1} y {y0}-{y1}, pixels {}, wide {wide}", stayed["still"].as_array().map_or(0, Vec::len));
             for (what, one) in [("stayed", &stayed), ("back", &back)] {
                 eprintln!("{what}:");
-                for y in (y0.saturating_sub(4)..=(y1 + 4)).step_by(2) { eprintln!("{}", (x0.saturating_sub(4)..=(x1 + 4).min(239)).map(|x| match pixel(one, y * 240 + x) { -1 => '~', 0 => '.', v if v & 0x808080 != 0 => '#', _ => '+' }).collect::<String>()); }
+                let mut was = String::new();
+                for y in 0..240 {
+                    let row: String = (x0.saturating_sub(4)..=(x1 + 4).min(239)).step_by(3).map(|x| match pixel(one, y * 240 + x) { -1 => " ~~~~~~".into(), v => format!(" {v:06x}") }).collect();
+                    if row != was { eprintln!("{y:3}{row}"); }
+                    was = row;
+                }
             }
         }
         if pixels > PIXELS_MAY_DIFFER { unlike.push(format!("{pixels} resting pixels of the screen differ")); }

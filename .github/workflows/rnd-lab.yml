@@ -10,6 +10,9 @@ jobs:
   lab:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: {one: [silent, back]}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -23,4 +26,9 @@ jobs:
           restore-keys: random-${{ hashFiles('Cargo.lock') }}-
       - run: cargo build --release --locked -p smk37-live && pip3 install --break-system-packages -q numpy
       - run: gh run download 51758108137 --repo AnEntrypoint/SMK-420 -n firmware -D "$RUNNER_TEMP/firmware"
-      - run: MAP=smk420/instrument/cases/map.tsv python3 lab/ddmin.py target/release/smk37 "$RUNNER_TEMP/firmware" S 83872400012 place 35
+      - if: matrix.one == 'silent'
+        run: MAP=smk420/instrument/cases/map.tsv python3 lab/ddmin.py target/release/smk37 "$RUNNER_TEMP/firmware" S 83872400012 place 35
+      - if: matrix.one == 'back'
+        run: |
+          SMK37_ONLY=back target/release/smk37 "$RUNNER_TEMP/firmware" random --map smk420/instrument/cases/map.tsv --out "$RUNNER_TEMP/o1" --setup S --steps lab/back.steps 2>&1 | grep -v "^       " || true
+          SMK37_ONLY=back target/release/smk37 "$RUNNER_TEMP/firmware" random --map smk420/instrument/cases/map.tsv --out "$RUNNER_TEMP/o2" --setup S --seed 63358600004 --seconds 60 2>&1 | grep -v "^       " || true
