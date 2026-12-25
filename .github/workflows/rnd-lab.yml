@@ -9,7 +9,7 @@ defaults: {run: {shell: bash}}
 jobs:
   lab:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -21,12 +21,6 @@ jobs:
             target
           key: random-none
           restore-keys: random-${{ hashFiles('Cargo.lock') }}-
-      - run: cargo build --release --locked -p smk37-live
+      - run: cargo build --release --locked -p smk37-live && pip3 install --break-system-packages -q numpy
       - run: gh run download 51758108137 --repo AnEntrypoint/SMK-420 -n firmware -D "$RUNNER_TEMP/firmware"
-      - run: |
-          one() { echo "== $*"; timeout 900 target/release/smk37 "$RUNNER_TEMP/firmware" random --map smk420/instrument/cases/map.tsv --out "$RUNNER_TEMP/o$RANDOM" "$@" 2>&1 | grep -v "^       " | tail -60 || true; }
-          one --setup A --steps lab/3a.steps > "$RUNNER_TEMP/1" &
-          one --setup A --seed 83872400011 --seconds 60 > "$RUNNER_TEMP/2" &
-          one --setup S --seed 83872400012 --seconds 60 > "$RUNNER_TEMP/3" &
-          one --setup A --seed 83872400003 --seconds 60 > "$RUNNER_TEMP/4" &
-          wait; cat "$RUNNER_TEMP"/[1-4]
+      - run: MAP=smk420/instrument/cases/map.tsv python3 lab/ddmin.py target/release/smk37 "$RUNNER_TEMP/firmware" S 83872400012 place 35

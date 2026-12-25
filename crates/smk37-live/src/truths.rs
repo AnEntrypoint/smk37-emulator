@@ -540,8 +540,16 @@ impl<'a> Stage<'a> {
             let mean = sound.iter().sum::<f32>() / sound.len() as f32;
             let rms = (sound.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / sound.len() as f32).sqrt();
             eprintln!("LAB way {} idle {} most {most} mean {mean} rms {rms} length {length} alike {alike} clocks {}", self.rules.way, self.idle, clocks.len());
-            for part in sound.chunks(2205).map(|c| c.iter().fold(0f32, |m, v| m.max(v.abs())) as u32).collect::<Vec<_>>().chunks(40) { eprintln!("LAB each 50 ms {part:?}"); }
-            for around in [44_100usize, 66_150, 85_600, 86_100, 87_000, 88_200, 89_000, 90_000, 176_400, 529_200] { let (l, a) = best_lag(&sound, around, 0); let (m, b) = best_lag(&sound, around, 1000); eprintln!("LAB lag {l} alike {a}; near it {m} {b}"); }
+            if most < 60.0 {
+                self.wrong("place", format!("the loop is silent, {most} loud at most"));
+                let lit: Vec<&str> = BUTTONS.iter().filter(|b| self.brightest(b.0) >= LAMP_LIT).map(|b| b.0).collect();
+                eprintln!("LAB lit {} pads {:?}", lit.join(" "), self.k.pads().map(hue));
+                for name in ["L1", "L2", "U1", "U5", "U20"] {
+                    self.press(name, true)?; self.pass(250)?; let loud = self.loudest_lately(); self.press(name, false)?; self.pass(1500)?;
+                    eprintln!("LAB {name} is {loud} loud");
+                }
+            }
+            return Ok(());
         }
         if alike < ALIKE_ABOVE { self.count("loops too soft or too changed to be measured"); return Ok(()); }
         let (last, _) = best_lag(&sound, ROUNDS * length, LAG_REACH);
