@@ -56,6 +56,8 @@ const SETTLED_MS: u64 = 6000;
 const LOUDNESS_MAY_DIFFER: f64 = 1.42;
 const PIXELS_MAY_DIFFER: usize = 60;
 const LAMPS_MAY_DIFFER: f32 = 0.25;
+const COLOUR_SEEN: f64 = 0.1;
+const COLOUR_HARDLY_SEEN: f64 = 0.03;
 const BEAT_MS: u64 = 500;
 const BEATS_OF_THE_LOOP: u64 = 4;
 const ROUNDS: usize = 6;
@@ -168,6 +170,12 @@ pub struct Stage<'a> {
 const ENOUGH: &str = "the fault that was looked for is found";
 
 fn strongest(colour: u32) -> u32 { [16, 8, 0].map(|s| colour >> s & 255).into_iter().max().unwrap_or(0) }
+
+const HUES: u8 = 8;
+
+fn other_colours(was: &[f64], is: &[f64]) -> bool {
+    was.iter().zip(is).any(|(a, b)| (*a > COLOUR_SEEN && *b < COLOUR_HARDLY_SEEN) || (*b > COLOUR_SEEN && *a < COLOUR_HARDLY_SEEN))
+}
 
 fn hue(colour: u32) -> u8 {
     let most = strongest(colour);
@@ -448,7 +456,7 @@ impl<'a> Stage<'a> {
         let sound = self.kept.take().unwrap_or_default();
         let loud = (sound.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / sound.len().max(1) as f64).sqrt();
         let still: Vec<i32> = first.chunks_exact(3).zip(&moves).map(|(p, moves)| if *moves { -1 } else { (p[0] as i32) << 16 | (p[1] as i32) << 8 | p[2] as i32 }).collect();
-        let settled: Vec<Vec<u8>> = hues.iter().map(|seen| seen.iter().filter(|(_, n)| **n as u64 * 10 * LAMPS_EVERY_MS > COMPARED_MS).map(|(hue, _)| *hue).collect()).collect();
+        let settled: Vec<Vec<f64>> = hues.iter().map(|seen| (0..HUES).map(|hue| f64::from(seen.get(&hue).copied().unwrap_or(0)) * LAMPS_EVERY_MS as f64 / COMPARED_MS as f64).collect()).collect();
         Ok(json!({"hues": settled, "lamps": lamps, "loud": loud, "still": still}).to_string())
     }
 
@@ -461,7 +469,10 @@ impl<'a> Stage<'a> {
         let stayed = read(self.copied(|s| { s.pass(LONG_ENOUGH_TO_HOLD_MS + 360 + 460)?; s.look_for_a_while() })?)?;
         let back = read(self.copied(|s| { s.clear_all()?; s.pass(300)?; if lost { s.pass(160)?; } else { s.tap("UNDO")?; } s.look_for_a_while() })?)?;
         let mut unlike = vec![];
-        for pad in 0..smk::NPAD { if stayed["hues"][pad] != back["hues"][pad] { unlike.push(format!("pad {} was {} and is {}", pad + 1, stayed["hues"][pad], back["hues"][pad])); } }
+        for pad in 0..smk::NPAD {
+            let of = |one: &Value| (0..HUES as usize).map(|hue| one["hues"][pad][hue].as_f64().unwrap_or(0.0)).collect::<Vec<f64>>();
+            if other_colours(&of(&stayed), &of(&back)) { unlike.push(format!("pad {} showed its colours {} of the time and shows them {}", pad + 1, stayed["hues"][pad], back["hues"][pad])); }
+        }
         for (name, id) in BUTTONS.iter().filter(|b| !matches!(b.0, "UNDO" | "GLOBE")) {
             let (was, is) = (stayed["lamps"][*id as usize].as_f64().unwrap_or(0.0) as f32, back["lamps"][*id as usize].as_f64().unwrap_or(0.0) as f32);
             if (was - is).abs() > LAMPS_MAY_DIFFER { unlike.push(format!("{name} was lit {was:.2} and is {is:.2}")); }
@@ -637,6 +648,12 @@ fn best_lag(sound: &[f32], around: usize, reach: usize) -> (usize, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_colour_seen_as_good_as_never_is_no_other_picture() {
+        assert!(!other_colours(&[0.11, 0.0, 0.89], &[0.09, 0.0, 0.91]) && !other_colours(&[1.0, 0.0], &[1.0, 0.0]));
+        assert!(other_colours(&[0.0, 0.0, 1.0], &[1.0, 0.0, 0.0]) && other_colours(&[0.5, 0.0, 0.5], &[0.0, 0.0, 1.0]) && other_colours(&[1.0, 0.0], &[0.8, 0.2]));
+    }
 
     #[test]
     fn a_shifted_round_is_found_to_the_sample() {
