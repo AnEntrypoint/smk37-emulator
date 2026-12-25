@@ -12,11 +12,11 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: {one: ['S 72625500004', 'K 72625500013']}
+      matrix: {one: ['K 49116420033', 'S 49116420012', 'K 49116440017']}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with: {repository: AnEntrypoint/SMK-420, path: smk420, ref: ec9c48c20e50b961114dc6502ba7cb433282000f}
+        with: {repository: AnEntrypoint/SMK-420, path: smk420, ref: 176967f96fc565ae35e792502b71c4d7113b2f7a}
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
@@ -25,7 +25,7 @@ jobs:
           key: random-none
           restore-keys: random-${{ hashFiles('Cargo.lock') }}-
       - run: cargo build --release --locked -p smk37-live && pip3 install --break-system-packages -q numpy
-      - run: gh run download 51806284138 --repo AnEntrypoint/SMK-420 -n firmware -D "$RUNNER_TEMP/firmware"
+      - run: gh run download 51819647155 --repo AnEntrypoint/SMK-420 -n firmware -D "$RUNNER_TEMP/firmware"
       - run: |
           set -- ${{ matrix.one }}
           sudo apt-get update -q > /dev/null; sudo apt-get install -yq gcc-multilib > /dev/null
