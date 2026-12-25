@@ -281,8 +281,8 @@ const PLANTED: [PlantedFault; 17] = [
     PlantedFault { name: "one byte of the calibration changed after ours ran", named_by: CALIBRATION_LEFT, plant: |_, running, steps| (with_another_byte(running, 0xC1010), steps) },
     PlantedFault { name: "one byte of the pairing changed after ours ran", named_by: PAIRING_LEFT, plant: |_, running, steps| (with_another_byte(running, 0xC0003), steps) },
     PlantedFault { name: "one byte in 0xFF000 to 0xFFFFF changed after ours ran", named_by: COPY_LEFT, plant: |_, running, steps| (with_another_byte(running, 0xFF123), steps) },
-    PlantedFault { name: "the wheels missing after the restore", named_by: RESTORED_LINES[5].0, plant: |home, running, steps| (running.to_vec(), and_writes(steps, 0xC2000, blank_in(home, 0xC2000, WHEELS_OF_THIS_KEYBOARD))) },
-    PlantedFault { name: "the mark missing after the restore", named_by: RESTORED_LINES[6].0, plant: |home, running, steps| (running.to_vec(), and_writes(steps, 0xEA000, blank_in(home, 0xEA000, FIRST_STARTED_MARK))) },
+    PlantedFault { name: "the wheels missing after the restore", named_by: RESTORED_LINES[5].0, plant: |home, running, steps| (running.to_vec(), and_leaves(running, steps, 0xC2000, blank_in(home, 0xC2000, WHEELS_OF_THIS_KEYBOARD))) },
+    PlantedFault { name: "the mark missing after the restore", named_by: RESTORED_LINES[6].0, plant: |home, running, steps| (running.to_vec(), and_leaves(running, steps, 0xEA000, blank_in(home, 0xEA000, FIRST_STARTED_MARK))) },
     PlantedFault { name: "one sector of the application left as ours", named_by: RESTORED_LINES[1].0, plant: |home, running, steps| {
         let left = changed_in(BODY.start + SECTOR..BODY.end, home, running).into_iter().next();
         (running.to_vec(), steps.into_iter().filter(|s| Some(s.0) != left).collect())
@@ -326,6 +326,12 @@ fn blank_in(home: &[u8], sector: usize, span: Span) -> Vec<u8> {
 fn and_writes(mut steps: Vec<Laid>, at: usize, content: Vec<u8>) -> Vec<Laid> {
     steps.retain(|s| s.0 != at);
     steps.insert(steps.len() - 2, (at, content));
+    steps
+}
+
+fn and_leaves(running: &[u8], mut steps: Vec<Laid>, at: usize, content: Vec<u8>) -> Vec<Laid> {
+    if running[at..at + SECTOR] != content[..] { return and_writes(steps, at, content); }
+    steps.retain(|s| s.0 != at);
     steps
 }
 
@@ -929,10 +935,15 @@ mod tests {
         assert!(restoring(&home, &with_v016_first)[0] == erased(RESTORED.start));
         assert!(restoring(&home, &home).is_empty());
         assert!(told_of_the_restore(&home, &running, &running, &steps).iter().all(|(_, wrong)| wrong.is_empty()));
-        for fault in &PLANTED {
-            let (left, planted) = (fault.plant)(&home, &running, steps.clone());
-            let named: Vec<&str> = told_of_the_restore(&home, &running, &left, &planted).into_iter().filter(|(_, wrong)| !wrong.is_empty()).map(|(line, _)| line).collect();
-            assert_eq!(named, [fault.named_by], "{}", fault.name);
+        let mut without_the_mark = running.clone();
+        without_the_mark[0xEA000..0xEB000].copy_from_slice(&blank_in(&home, 0xEA000, FIRST_STARTED_MARK));
+        for running in [running, without_the_mark] {
+            let steps = restoring(&home, &running);
+            for fault in &PLANTED {
+                let (left, planted) = (fault.plant)(&home, &running, steps.clone());
+                let named: Vec<&str> = told_of_the_restore(&home, &running, &left, &planted).into_iter().filter(|(_, wrong)| !wrong.is_empty()).map(|(line, _)| line).collect();
+                assert_eq!(named, [fault.named_by], "{}", fault.name);
+            }
         }
     }
 
