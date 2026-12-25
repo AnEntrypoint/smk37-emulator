@@ -12,11 +12,11 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: {one: ['S 76816800012']}
+      matrix: {one: ['K 76816800001', 'S 76816800012', 'S 76816800024', 'K 76816860005', 'S 76816860016', 'K 76816800013', 'S 76816800020', 'A 76816820023', 'K 76816840001', 'S 76816840012', 'S 76816840020', 'A 76816820007', 'M 76816820026', 'M 76816840022']}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with: {repository: AnEntrypoint/SMK-420, path: smk420, ref: a2ace412f1000f5bc31b94d70e0efae679576c57}
+        with: {repository: AnEntrypoint/SMK-420, path: smk420, ref: bdeab33e5b66580012b6776018ab3a25a14daa80}
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
@@ -25,12 +25,9 @@ jobs:
           key: random-none
           restore-keys: random-${{ hashFiles('Cargo.lock') }}-
       - run: cargo build --release --locked -p smk37-live && pip3 install --break-system-packages -q numpy
-      - run: gh run download 51758108137 --repo AnEntrypoint/SMK-420 -n firmware -D "$RUNNER_TEMP/firmware"
+      - run: gh run download 51793578576 --repo AnEntrypoint/SMK-420 -n firmware -D "$RUNNER_TEMP/firmware"
       - run: |
           set -- ${{ matrix.one }}
           sudo apt-get update -q > /dev/null; sudo apt-get install -yq gcc-multilib > /dev/null
-          gcc -m32 -std=gnu11 -O1 -w -static -o state_read lab/state_read.c -lm
-          target/release/smk37 "$RUNNER_TEMP/firmware" random --map smk420/instrument/cases/map.tsv --out "$RUNNER_TEMP/o1" --setup $1 --seed $2 --seconds 60 2>&1 | grep -E "^LAB|FAIL|right|rror" | sed 's/SHOT.*//' || true
-          for f in $(find "$RUNNER_TEMP/o1" -name "state-hangs-instrument.bin"); do ./state_read "${f%-instrument.bin}"; done
-          for f in $(find "$RUNNER_TEMP/o1" -name "random-hangs-*.wav"); do python3 lab/wav.py "$f" 44100; done
-          for f in $(find "$RUNNER_TEMP/o1" -name "state-stays-instrument.bin"); do ./state_read "${f%-instrument.bin}" "$(dirname "$f")/state-back"; echo "LAB later"; ./state_read "$(dirname "$f")/state-stays_2000_on" "$(dirname "$f")/state-back_2000_on"; done
+          gcc -m32 -std=gnu11 -O2 -w -static -o glass_read smk420/instrument/screen/glass_read.c -lm
+          target/release/smk37 "$RUNNER_TEMP/firmware" random --glass "$PWD/glass_read" --map smk420/instrument/cases/map.tsv --out "$RUNNER_TEMP/o1" --setup $1 --seed $2 --seconds 60 2>&1 | grep -E "FAIL|right|rror" || true
