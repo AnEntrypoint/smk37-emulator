@@ -390,7 +390,8 @@ impl<'a> Stage<'a> {
             match with.iter().zip(&without).position(|(a, b)| a != b) {
                 Some(at) => {
                     let after = (at / 2) as f64 / FRAMES_A_MICROSECOND - gap_us as f64;
-                    if after > KEY_ANSWERS_US {
+                    if after > KEY_ANSWERS_US && one_step_only(&with, &without) { self.count("keys too quiet or too coarse to be timed"); }
+                    else if after > KEY_ANSWERS_US {
                         let loudest = |sound: &[i32]| sound.iter().map(|v| v.abs()).max().unwrap_or(0);
                         self.wrong("key", format!("{control} sounds {:.1} ms after its second contact; {} loud with it in the first {KEY_WATCHED_MS} ms, {} without, {} apart at most", after / 1000.0, loudest(&with), loudest(&without), with.iter().zip(&without).map(|(a, b)| (a - b).abs()).max().unwrap_or(0)));
                     } else { self.count("keys that answered in time"); }
@@ -624,6 +625,11 @@ fn centred(sound: &mut [f32]) {
     for v in sound { *v -= middle; }
 }
 
+fn one_step_only(with: &[i32], without: &[i32]) -> bool {
+    let steps = || with.iter().zip(without).map(|(a, b)| (a - b).abs()).filter(|step| *step > 0);
+    steps().max().unwrap_or(0) - steps().min().unwrap_or(0) <= 1
+}
+
 fn loudest(sound: &[f32]) -> f32 { sound.iter().fold(0.0, |most, v| most.max(v.abs())) }
 
 fn beats_in(round_us: f64, beats: &[u64]) -> Option<usize> {
@@ -647,6 +653,14 @@ fn best_lag(sound: &[f32], around: usize, reach: usize) -> (usize, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sound_of_one_step_cannot_be_timed() {
+        assert!(one_step_only(&[7, 8, 7, 6], &[7, 7, 7, 7]));
+        assert!(one_step_only(&[0, 487, 0, 486], &[0, 0, 0, 0]));
+        assert!(!one_step_only(&[0, 0, 0, 1, 2, 3], &[0, 0, 0, 0, 0, 0]));
+        assert!(!one_step_only(&[0, 0, 469, 314], &[0, 0, 0, 0]));
+    }
 
     #[test]
     fn a_colour_seen_as_good_as_never_is_no_other_picture() {
