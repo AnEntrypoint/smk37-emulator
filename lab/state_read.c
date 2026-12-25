@@ -57,6 +57,21 @@ static void rig_says(const snd_rig_t *r)
     }
     printf("LAB  rumble %.4f %.4f sounding %x used %x %x\n", (double)r->drums.rumble.amount, (double)r->drums.rumble.heard, r->drums.sounding, r->drums.used[0], r->drums.used[1]);
 }
+static void sides(const char *of, const instrument_t *i)
+{
+    uint32_t full = 0, plays_ = 0, far = 0;
+    for (uint32_t p = 0; p < LOOP_COUNT; p++) { full |= (uint32_t)loop_full(&i->loops.loop[p]) << p; plays_ |= (uint32_t)loop_sounds(&i->loops.loop[p]) << p; far |= (uint32_t)(i->far.state[p] != FAR_IS_EMPTY) << p; }
+    printf("LAB %s: ms %u side %u mc_there %d port %u up %x held %x hold %u loops %04x play %04x far %04x stopped %u take %u notice %u store %u bring %u dead %u route far %u out %u low %u keys", of, i->ms, i->controls.side, mc_there(i), i->link.port, i->link.up, i->controls.held, controls_hold(&i->controls), full, plays_, far, i->loops.stopped, i->loops.take, i->notice, i->store.state, i->bring.state, i->dead, i->route.far, i->route.out, i->route.drums_low);
+    for (uint32_t k = 0; k < KEY_COUNT; k++) if (i->key[k].count) printf(" %u", k);
+    printf("\n");
+}
+static void outline(const char *of, const char *with)
+{
+    static screen_live_t x, y;
+    load(of, "live", &x, sizeof x); load(with, "live", &y, sizeof y);
+    for (uint32_t p = 0; p < LOOP_COUNT; p++) for (uint32_t n = 0; n < sizeof x.outline[p]; n++) if (x.outline[p][n] != y.outline[p][n]) printf("LAB  outline of loop %u part %u: %u and %u\n", p + 1, n, x.outline[p][n], y.outline[p][n]);
+    for (uint32_t p = 0; p < LOOP_COUNT; p++) if (a.loops.loop[p].chain < CHAIN_COUNT) { const chain_t *c = &a.loops.chain[a.loops.loop[p].chain], *d = b.loops.loop[p].chain < CHAIN_COUNT ? &b.loops.chain[b.loops.loop[p].chain] : c; printf("LAB  loop %u content %u chain %u/%u count %u/%u position %u/%u\n", p + 1, a.loops.loop[p].content, a.loops.loop[p].chain, b.loops.loop[p].chain, c->count, d->count, loop_position(&a.loops.loop[p], instrument_tick(&a)) % loop_period(&a.loops.loop[p]), loop_position(&b.loops.loop[p], instrument_tick(&b)) % loop_period(&b.loops.loop[p])); }
+}
 static void loop_says(const instrument_t *i, uint32_t pad)
 {
     const loop_t *p = &i->loops.loop[pad];
@@ -91,9 +106,11 @@ static void two(void)
 }
 int main(int count, char **words)
 {
+    if (count == 4) { load(words[1], "instrument", &a, sizeof a); sides(words[2], &a); return 0; }
     load(words[1], "instrument", &a, sizeof a); load(words[1], "rig", &r, sizeof r);
     if (count < 3) { one(&a, &r); rig_says(&r); return 0; }
     load(words[2], "instrument", &b, sizeof b); load(words[2], "rig", &q, sizeof q);
     two();
+    outline(words[1], words[2]);
     return 0;
 }

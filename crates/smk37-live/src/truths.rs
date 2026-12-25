@@ -483,7 +483,7 @@ impl<'a> Stage<'a> {
         let pixels = (0..stayed["still"].as_array().map_or(0, Vec::len)).filter(|i| pixel(&stayed, *i) >= 0 && pixel(&back, *i) >= 0 && pixel(&stayed, *i) != pixel(&back, *i)).count();
         if pixels > PIXELS_MAY_DIFFER { unlike.push(format!("{pixels} resting pixels of the screen differ")); }
         if !unlike.is_empty() && std::env::var("SMK37_BACK").is_ok() {
-            for (name, clears, wait) in [("stays", false, 0u64), ("stays 60 on", false, 60), ("stays 2000 on", false, 2000), ("stays 8000 on", false, 8000), ("back", true, 0), ("back 60 on", true, 60), ("back 2000 on", true, 2000), ("back 8000 on", true, 8000)] {
+            for (name, clears, wait) in [("stays", false, 0u64), ("back", true, 0)] {
                 let v = read(self.copied(|s| {
                     if clears { s.clear_all()?; s.pass(300)?; s.tap("UNDO")?; } else { s.pass(LONG_ENOUGH_TO_HOLD_MS + 360 + 460)?; }
                     s.pass(wait)?;
@@ -538,6 +538,7 @@ impl<'a> Stage<'a> {
             let lit: Vec<&str> = BUTTONS.iter().filter(|b| self.lamps[b.1 as usize] >= LAMP_LIT).map(|b| b.0).collect();
             self.wrong("hangs", format!("{} s after all was let go and cleared it still sounds, {left} loud; lit are {}", LONGEST_TAIL_MS / 1000, lit.join(" ")));
             self.states("hangs");
+            let _ = self.copied(|s| { s.states("0"); s.clear_all()?; s.states("1"); s.tap("BT")?; s.pass(DARK_OF_A_BLINK_MS)?; s.states("2"); s.press("GLOBE", true)?; s.pass(LONG_ENOUGH_TO_HOLD_MS)?; s.states("3"); s.press("U25", true)?; s.pass(60)?; s.states("4"); s.press("U25", false)?; s.pass(100)?; s.press("GLOBE", false)?; s.pass(200)?; s.states("5"); s.tap("BT")?; s.pass(2000)?; s.states("6"); Ok(String::new()) });
             for act in ["nothing"] {
                 let told = self.copied(|s| {
                     match act { "nothing" => {}, "clear" => s.clear_all()?, "backplay" => { s.press("UNDO", true)?; s.pass(60)?; s.tap("PLAY")?; s.press("UNDO", false)?; }, name => s.tap(name)? }
@@ -562,7 +563,7 @@ impl<'a> Stage<'a> {
     }
 
     fn states(&mut self, tag: &str) {
-        for name in ["instrument", "rig"] {
+        for name in ["instrument", "rig", "live"] {
             let (Some(at), Some(size)) = (self.rules.build.symbol(name), self.rules.build.size_of(name)) else { eprintln!("LAB no symbol {name}"); continue };
             let bytes: Vec<u8> = (0..size).map(|i| self.k.m.soc.read8(at + i)).collect();
             let _ = std::fs::write(self.rules.folder.join(format!("state-{tag}-{name}.bin")), bytes);
