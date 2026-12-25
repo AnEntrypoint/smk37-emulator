@@ -14,7 +14,7 @@ use crate::steps::{Player, Step};
 use fm1_core::Bus;
 use fm1_soc::smk;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
 pub const CHECKS: [&str; 16] = ["missed", "late", "longest", "hangs", "notes", "place", "clock", "back", "same", "writes", "guarded", "key", "pad", "bright", "halt", "glass"];
@@ -28,6 +28,8 @@ const METER_EVERY_US: u64 = 50;
 const BRIGHTEST_PAD: u32 = 48;
 const LAMP_LIT: f32 = 0.02;
 const LAMP_BRIGHT: f32 = 0.34;
+const DARK_OF_A_BLINK_MS: u64 = 800;
+const SOUNDS_WITH_KEYS: usize = 4;
 const FAINT_PAD: u32 = 17;
 const TAKES_ENDED_WITHIN: usize = 3;
 const BAR_MS: u64 = 4000;
@@ -143,6 +145,7 @@ pub struct Stage<'a> {
     late: u32,
     idle: u32,
     lamps: Vec<f32>,
+    shone: VecDeque<(u64, Vec<f32>)>,
     notes: Notes,
     held: BTreeSet<String>,
     both_octaves_since: Option<u64>,
@@ -170,10 +173,17 @@ fn hue(colour: u32) -> u8 {
 
 fn lamp(name: &str) -> usize { BUTTONS.iter().find(|b| b.0 == name).map_or(0, |b| b.1 as usize) }
 
+fn remember(shone: &mut VecDeque<(u64, Vec<f32>)>, now: u64, lamps: Vec<f32>) {
+    shone.push_back((now, lamps));
+    while shone.front().is_some_and(|s| s.0 + DARK_OF_A_BLINK_MS < now) { shone.pop_front(); }
+}
+
+fn brightest_of(shone: &VecDeque<(u64, Vec<f32>)>, id: usize) -> f32 { shone.iter().map(|s| s.1[id]).fold(0.0, f32::max) }
+
 impl<'a> Stage<'a> {
     pub fn begin(rules: &'a Rules<'a>) -> Result<Stage<'a>, String> {
         let k = Keyboard::on(&rules.build.package, None, rules.setup)?;
-        let mut s = Stage { k, begun: false, rules, partner: StandIn::default(), player: Player::into(rules.folder), meter: rules.limit_us.map(|_| Meter::of(rules.build)).transpose()?, glass: None, late_at: rules.build.symbol("smk_sound").map(|at| at + 4), missed: 0, late: 0, idle: 0, lamps: vec![0.0; smk::NLED], notes: Notes::default(), held: BTreeSet::new(), both_octaves_since: None, page_until: 0, writes_seen: 0, sum: 0, recent: vec![], kept: None, clocks: vec![], fired: false, only: None, told: Told::default() };
+        let mut s = Stage { k, begun: false, rules, partner: StandIn::default(), player: Player::into(rules.folder), meter: rules.limit_us.map(|_| Meter::of(rules.build)).transpose()?, glass: None, late_at: rules.build.symbol("smk_sound").map(|at| at + 4), missed: 0, late: 0, idle: 0, shone: VecDeque::new(), lamps: vec![0.0; smk::NLED], notes: Notes::default(), held: BTreeSet::new(), both_octaves_since: None, page_until: 0, writes_seen: 0, sum: 0, recent: vec![], kept: None, clocks: vec![], fired: false, only: None, told: Told::default() };
         if rules.linked() { s.partner.join(); }
         s.run_to(rules.starts_us())?;
         s.idle = s.loudest_lately();
@@ -197,6 +207,7 @@ impl<'a> Stage<'a> {
     }
     fn late_count(&mut self) -> u32 { self.late_at.map_or(0, |at| self.k.word(at)) }
     fn loudest_lately(&self) -> u32 { let now = self.k.microseconds() / 1000; self.recent.iter().filter(|r| r.0 + QUIET_MS >= now).map(|r| r.1).max().unwrap_or(0) }
+    fn brightest(&self, name: &str) -> f32 { brightest_of(&self.shone, lamp(name)) }
     fn planted(&self, check: &str) -> bool { self.fired && self.rules.plant.as_ref().is_some_and(|p| p.is(check)) }
     fn count(&mut self, what: &str) { *self.told.counts.entry(what.into()).or_default() += 1; }
     fn wrong(&mut self, check: &'static str, why: String) {
@@ -238,7 +249,10 @@ impl<'a> Stage<'a> {
         self.recent.push((now, sound.iter().map(|v| v.unsigned_abs() as u32).max().unwrap_or(0)));
         if self.recent.len() > 4 * QUIET_MS as usize { self.recent.drain(..2 * QUIET_MS as usize); }
         if let Some(kept) = &mut self.kept { kept.extend(sound); }
-        if now % LAMPS_EVERY_MS == 0 { self.lamps = self.k.m.soc.periph.smk.led_take().to_vec(); }
+        if now % LAMPS_EVERY_MS == 0 {
+            self.lamps = self.k.m.soc.periph.smk.led_take().to_vec();
+            remember(&mut self.shone, now, self.lamps.clone());
+        }
         let pads = self.k.pads();
         for colour in pads { self.sum = (self.sum ^ colour as u64).wrapping_mul(0x100_0000_01B3); }
         if let Some(pad) = pads.iter().position(|c| strongest(*c) > BRIGHTEST_PAD) { self.wrong("bright", format!("pad {} shines with {}, more than {BRIGHTEST_PAD}", pad + 1, strongest(pads[pad]))); }
@@ -343,7 +357,7 @@ impl<'a> Stage<'a> {
 
     fn time_the_answer(&mut self, step: &Step, gap_us: u64) -> Result<(), String> {
         let Some((control, true)) = touched(step) else { return Ok(()) };
-        let calm = self.held.iter().all(|h| h.starts_with(['L', 'U'])) && LAMPS_THAT_CHANGE_KEYS.iter().all(|name| self.lamps[lamp(name)] < LAMP_LIT) && self.k.microseconds() / 1000 > self.page_until;
+        let calm = self.held.iter().all(|h| h.starts_with(['L', 'U'])) && LAMPS_THAT_CHANGE_KEYS.iter().all(|name| self.brightest(name) < LAMP_LIT) && self.k.microseconds() / 1000 > self.page_until;
         if !calm { return Ok(()); }
         let late = |check: &str| matches!(&self.rules.plant, Some(Plant::Told(c, one)) if *c == check && *one == control);
         if let Some(pad) = control.strip_prefix("PAD").and_then(|n| n.parse::<usize>().ok()) {
@@ -456,10 +470,22 @@ impl<'a> Stage<'a> {
         Ok(())
     }
 
+    fn end_what_is_latched(&mut self) -> Result<(), String> {
+        self.pass(DARK_OF_A_BLINK_MS)?;
+        if self.brightest("REP") >= LAMP_LIT { self.tap("REP")?; }
+        for _ in 0..SOUNDS_WITH_KEYS {
+            if self.brightest("ARP") >= LAMP_BRIGHT { self.tap("ARP")?; self.pass(DARK_OF_A_BLINK_MS)?; }
+            if self.brightest("ARP") < LAMP_LIT { break; }
+            self.tap("PATCH")?;
+            self.pass(DARK_OF_A_BLINK_MS)?;
+        }
+        Ok(())
+    }
+
     fn end_and_be_silent(&mut self) -> Result<(), String> {
         self.pass(self.page_until.saturating_sub(self.k.microseconds() / 1000))?;
         self.end_takes()?;
-        for name in ["ARP", "REP"] { if self.lamps[lamp(name)] >= LAMP_LIT { self.tap(name)?; } }
+        self.end_what_is_latched()?;
         self.clear_all()?;
         self.tap("FX")?;
         for name in ["FB", "KB"] { if self.lamps[lamp(name)] >= LAMP_BRIGHT { self.tap(name)?; } }
@@ -595,6 +621,19 @@ mod tests {
     #[test]
     fn colours_are_told_apart_and_dim_is_dark() {
         assert_eq!([0x300000, 0x003000, 0x202000, 0x010101, 0].map(hue), [1, 2, 3, 0, 0]);
+    }
+
+    #[test]
+    fn a_lamp_that_blinks_is_lit_in_its_dark_half_and_one_put_out_is_not() {
+        let slowest_half_ms = 60_000 / 40 / 2;
+        let mut shone = VecDeque::new();
+        for now in (0..8 * slowest_half_ms).step_by(LAMPS_EVERY_MS as usize) {
+            remember(&mut shone, now, vec![(now / slowest_half_ms).is_multiple_of(2) as u8 as f32]);
+            assert!(brightest_of(&shone, 0) >= LAMP_BRIGHT, "at {now} ms");
+        }
+        let out = 8 * slowest_half_ms;
+        for now in (out..=out + DARK_OF_A_BLINK_MS).step_by(LAMPS_EVERY_MS as usize) { remember(&mut shone, now, vec![0.0]); }
+        assert!(brightest_of(&shone, 0) < LAMP_LIT);
     }
 
     #[test]
