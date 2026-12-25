@@ -155,6 +155,7 @@ pub struct Stage<'a> {
     recent: Vec<(u64, u32)>,
     kept: Option<Vec<i16>>,
     clocks: Vec<u64>,
+    beats: Vec<u64>,
     fired: bool,
     only: Option<&'static str>,
     begun: bool,
@@ -183,7 +184,7 @@ fn brightest_of(shone: &VecDeque<(u64, Vec<f32>)>, id: usize) -> f32 { shone.ite
 impl<'a> Stage<'a> {
     pub fn begin(rules: &'a Rules<'a>) -> Result<Stage<'a>, String> {
         let k = Keyboard::on(&rules.build.package, None, rules.setup)?;
-        let mut s = Stage { k, begun: false, rules, partner: StandIn::default(), player: Player::into(rules.folder), meter: rules.limit_us.map(|_| Meter::of(rules.build)).transpose()?, glass: None, late_at: rules.build.symbol("smk_sound").map(|at| at + 4), missed: 0, late: 0, idle: 0, shone: VecDeque::new(), lamps: vec![0.0; smk::NLED], notes: Notes::default(), held: BTreeSet::new(), both_octaves_since: None, page_until: 0, writes_seen: 0, sum: 0, recent: vec![], kept: None, clocks: vec![], fired: false, only: None, told: Told::default() };
+        let mut s = Stage { k, begun: false, rules, partner: StandIn::default(), player: Player::into(rules.folder), meter: rules.limit_us.map(|_| Meter::of(rules.build)).transpose()?, glass: None, late_at: rules.build.symbol("smk_sound").map(|at| at + 4), missed: 0, late: 0, idle: 0, shone: VecDeque::new(), lamps: vec![0.0; smk::NLED], notes: Notes::default(), held: BTreeSet::new(), both_octaves_since: None, page_until: 0, writes_seen: 0, sum: 0, recent: vec![], kept: None, clocks: vec![], beats: vec![], fired: false, only: None, told: Told::default() };
         if rules.linked() { s.partner.join(); }
         s.run_to(rules.starts_us())?;
         s.idle = s.loudest_lately();
@@ -250,7 +251,8 @@ impl<'a> Stage<'a> {
         if self.recent.len() > 4 * QUIET_MS as usize { self.recent.drain(..2 * QUIET_MS as usize); }
         if let Some(kept) = &mut self.kept { kept.extend(sound); }
         if now % LAMPS_EVERY_MS == 0 {
-            self.lamps = self.k.m.soc.periph.smk.led_take().to_vec();
+            let was = std::mem::replace(&mut self.lamps, self.k.m.soc.periph.smk.led_take().to_vec());
+            if self.kept.is_some() && was[lamp("GLOBE")] < LAMP_LIT && self.lamps[lamp("GLOBE")] >= LAMP_LIT { self.beats.push(1000 * now); }
             remember(&mut self.shone, now, self.lamps.clone());
         }
         let pads = self.k.pads();
@@ -517,14 +519,17 @@ impl<'a> Stage<'a> {
         self.tap("PAD1")?;
         self.pass(3 * BEAT_MS)?;
         self.clocks.clear();
+        self.beats.clear();
         self.kept = Some(vec![]);
         self.pass((ROUNDS as u64 + 2) * BEAT_MS * BEATS_OF_THE_LOOP)?;
         let mut sound: Vec<f32> = self.kept.take().unwrap_or_default().chunks_exact(2).map(|two| two[0] as f32 + two[1] as f32).collect();
         if self.planted("place") { let at = sound.len() / 2; sound.drain(at..at + PLANTED_SHIFT_FRAMES); }
-        let clocks = std::mem::take(&mut self.clocks);
+        let (clocks, beats) = (std::mem::take(&mut self.clocks), std::mem::take(&mut self.beats));
+        centred(&mut sound);
+        if loudest(&sound) <= (2 * self.idle).max(NOISE_FLOOR) as f32 { self.count("loops too soft to be measured"); return Ok(()); }
         let round = (BEAT_MS * BEATS_OF_THE_LOOP * 1000) as f64 * FRAMES_A_MICROSECOND;
         let (length, alike) = best_lag(&sound, round as usize, LAG_REACH);
-        if alike < ALIKE_ABOVE { self.count("loops too soft or too changed to be measured"); return Ok(()); }
+        if alike < ALIKE_ABOVE { self.count("loops too changed to be measured"); return Ok(()); }
         let (last, _) = best_lag(&sound, ROUNDS * length, LAG_REACH);
         let exactly = last as f64 / ROUNDS as f64;
         for n in 1..ROUNDS {
@@ -533,7 +538,7 @@ impl<'a> Stage<'a> {
             if alike > ALIKE_ABOVE && lag.abs_diff(place) > A_BLOCK_AND_ONE { self.wrong("place", format!("round {n} of the loop comes {} samples from its place, one round has {exactly:.1}", lag as i64 - place as i64)); }
         }
         self.count("loops that were measured");
-        let whole = CLOCKS_A_BEAT * BEATS_OF_THE_LOOP as usize;
+        let whole = CLOCKS_A_BEAT * beats_in(exactly / FRAMES_A_MICROSECOND, &beats).unwrap_or(BEATS_OF_THE_LOOP as usize);
         if self.rules.way == 'S' || clocks.len() <= whole * (ROUNDS - 1) { return Ok(()); }
         let planted = if self.planted("clock") { 10_000.0 } else { 0.0 };
         let ticked = (clocks[whole * (ROUNDS - 1)] - clocks[0]) as f64 + planted;
@@ -582,6 +587,20 @@ impl<'a> Stage<'a> {
     }
 }
 
+fn centred(sound: &mut [f32]) {
+    let middle = sound.iter().sum::<f32>() / sound.len().max(1) as f32;
+    for v in sound { *v -= middle; }
+}
+
+fn loudest(sound: &[f32]) -> f32 { sound.iter().fold(0.0, |most, v| most.max(v.abs())) }
+
+fn beats_in(round_us: f64, beats: &[u64]) -> Option<usize> {
+    let (first, last) = (beats.first()?, beats.last()?);
+    if beats.len() < 2 { return None; }
+    let one = (last - first) as f64 / (beats.len() - 1) as f64;
+    Some((round_us / one).round() as usize).filter(|n| *n > 0)
+}
+
 fn best_lag(sound: &[f32], around: usize, reach: usize) -> (usize, f32) {
     let window = sound.len().saturating_sub(around + reach).min(around.max(1)).min(LONGEST_WINDOW);
     if window < 1000 { return (around, 0.0); }
@@ -605,6 +624,21 @@ mod tests {
         assert_eq!(lag, 20_003);
         assert!(alike > 0.99);
         assert_eq!(best_lag(&vec![0.0; 80_000], 20_000, 200).1, 0.0);
+    }
+
+    #[test]
+    fn a_hiss_beside_the_middle_is_no_loop() {
+        let mut sound: Vec<f32> = (0..80_000).map(|i| (i * 7919 % 5) as f32 - 5.0).collect();
+        centred(&mut sound);
+        assert!(loudest(&sound) < 4.0 && sound.iter().sum::<f32>().abs() < 80.0);
+    }
+
+    #[test]
+    fn the_beats_of_a_round_are_those_its_lamp_shows() {
+        let every = |us: u64| (0..20).map(|n| n * us / 40_000 * 40_000).collect::<Vec<_>>();
+        assert_eq!(beats_in(2_000_000.0, &every(500_000)), Some(4));
+        assert_eq!(beats_in(2_000_000.0, &every(250_000)), Some(8));
+        assert_eq!((beats_in(2_000_000.0, &[]), beats_in(2_000_000.0, &[40_000])), (None, None));
     }
 
     #[test]
