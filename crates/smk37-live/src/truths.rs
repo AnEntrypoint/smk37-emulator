@@ -527,7 +527,7 @@ impl<'a> Stage<'a> {
             let lit: Vec<&str> = BUTTONS.iter().filter(|b| self.lamps[b.1 as usize] >= LAMP_LIT).map(|b| b.0).collect();
             self.wrong("hangs", format!("{} s after all was let go and cleared it still sounds, {left} loud; lit are {}", LONGEST_TAIL_MS / 1000, lit.join(" ")));
             self.states("hangs");
-            for act in ["nothing", "PLAY", "FX", "GLOBE", "BT", "UNDO", "KB", "FB", "PATCH", "SEQ", "OUT", "clear", "backplay"] {
+            for act in ["nothing"] {
                 let told = self.copied(|s| {
                     match act { "nothing" => {}, "clear" => s.clear_all()?, "backplay" => { s.press("UNDO", true)?; s.pass(60)?; s.tap("PLAY")?; s.press("UNDO", false)?; }, name => s.tap(name)? }
                     s.pass(500)?;

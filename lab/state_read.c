@@ -32,6 +32,23 @@ static void one(const instrument_t *i, const snd_rig_t *r)
     for (uint32_t t = 0; t < SND_TRACKS; t++) printf(" %x", r->thrown[t]);
     printf(", cloud %.3f shimmer %.3f noise %.3f\n", (double)r->cloud, (double)r->shimmer, (double)r->noise);
 }
+static float most(const float *v, uint32_t n) { float m = 0; for (uint32_t i = 0; i < n; i++) if (snd_abs(v[i]) > m) m = snd_abs(v[i]); return m; }
+static void rig_says(const snd_rig_t *r)
+{
+    printf("LAB  noise %.5f/%.5f low_cut %u sweeping %u stopping %u stop %.4f loud %.4f ducked %.4f front %u behind %.4f early %u\n", (double)r->noise, (double)r->noise_heard, r->low_cut, r->sweeping, r->stopping, (double)r->stop, (double)r->loud, (double)r->ducked, r->front, (double)r->behind, r->early);
+    for (uint32_t g = 0; g < 2u; g++) {
+        printf("LAB  page %u:", g);
+        for (uint32_t t = 0; t < SND_TRACKS; t++) printf(" %u thin %u wide %u %.6f %.6f;", t, r->page[g].thin[t], r->page[g].wide[t], (double)most(r->page[g].bus[t].left, SND_BLOCK), (double)most(r->page[g].bus[t].right, SND_BLOCK));
+        printf(" wet %.6f echo %.6f\n", (double)most(r->page[g].drum_wet, SND_BLOCK), (double)most(r->page[g].drum_echo, SND_BLOCK));
+    }
+    printf("LAB  returned %.6f %.6f wet %.6f side %.6f echo %.6f shine %.6f kick %.6f late %.6f %.6f soft %.6f %.6f\n", (double)most(r->returned.left, SND_BLOCK), (double)most(r->returned.right, SND_BLOCK), (double)most(r->wet, SND_LOW), (double)most(r->wet_side, SND_LOW), (double)most(r->echo, SND_LOW), (double)most(r->shine, SND_LOW), (double)most(r->kick, SND_BLOCK), (double)most(r->low_was[0], SND_LATE), (double)most(r->full_was[0], SND_LATE), (double)r->soft_was[0][0], (double)r->soft_was[0][1]);
+    for (uint32_t t = 0; t < SND_TRACKS; t++) printf("LAB  track %u: filter pos %.4f heard %.4f res %.3f side %d thin %u state %.6f %.6f; drive %.4f/%.4f low %.6f tone %.6f; colour %.4f/%.4f crush %.4f/%.4f hold %.6f filled %u level %.4f\n", t, (double)r->filter[t].position, (double)r->filter[t].heard, (double)r->filter[t].resonance, r->filter[t].side, r->filter[t].thin, (double)most(r->filter[t].state[0], 4), (double)most(r->filter[t].state[1], 4), (double)r->drive[t].target, (double)r->drive[t].heard, (double)most(r->drive[t].low[0], 4), (double)most(r->drive[t].tone, 2), (double)r->colour[t].target, (double)r->colour[t].heard, (double)r->colour[t].crush, (double)r->colour[t].crush_heard, (double)most(r->colour[t].hold, 2), r->colour[t].filled, (double)r->level_heard[t]);
+    printf("LAB  all: pos %.4f state %.6f; cut pos %.4f state %.6f %.6f; limiter %.5f %.5f; pulse gate/pump", (double)r->all.position, (double)most(r->all.state[0], 8), (double)r->cut.position, (double)most(r->cut.state[0], 4), (double)most(r->cut.state[1], 4), (double)r->limiter.level, (double)r->limiter.reduction);
+    for (uint32_t n = 0; n < sizeof r->pulse / 4u; n++) printf(" %.4f", (double)((const float *)&r->pulse)[n]);
+    printf("\n");
+    for (uint32_t d = 0; d < SND_DRUMS; d++) { const snd_drum_voice_t *v = &r->drums.voice[d]; if (v->sounds || v->loud > 0 || v->gain > 0) printf("LAB  drum %u sounds %u loud %.6f air %.6f gain %.4f ringing %.4f last %.6f body %.6f choke %.5f swell %.4f\n", d, v->sounds, (double)v->loud, (double)v->air, (double)v->gain, (double)v->ringing, (double)v->last, (double)v->body, (double)v->choke, (double)v->swell); }
+    printf("LAB  rumble %.4f %.4f sounding %x used %x %x\n", (double)r->drums.rumble.amount, (double)r->drums.rumble.heard, r->drums.sounding, r->drums.used[0], r->drums.used[1]);
+}
 static void loop_says(const instrument_t *i, uint32_t pad)
 {
     const loop_t *p = &i->loops.loop[pad];
@@ -67,7 +84,7 @@ static void two(void)
 int main(int count, char **words)
 {
     load(words[1], "instrument", &a, sizeof a); load(words[1], "rig", &r, sizeof r);
-    if (count < 3) { one(&a, &r); return 0; }
+    if (count < 3) { one(&a, &r); rig_says(&r); return 0; }
     load(words[2], "instrument", &b, sizeof b); load(words[2], "rig", &q, sizeof q);
     two();
     return 0;
