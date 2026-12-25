@@ -33,6 +33,7 @@ const SOUNDS_WITH_KEYS: usize = 4;
 const FAINT_PAD: u32 = 17;
 const TAKES_ENDED_WITHIN: usize = 3;
 const BAR_MS: u64 = 4000;
+const SLOWEST_BAR_MS: u64 = 6000;
 const A_BLOCK_AND_ONE: usize = 33;
 const LAMPS_THAT_CHANGE_KEYS: [&str; 5] = ["ARP", "REP", "SEQ", "FB", "KB"];
 const KEY_ANSWERS_US: f64 = 6000.0;
@@ -521,10 +522,8 @@ impl<'a> Stage<'a> {
         self.end_what_is_latched()?;
         self.clear_all()?;
         if self.rules.linked() {
-            self.tap("BT")?;
             self.pass(DARK_OF_A_BLINK_MS)?;
-            self.clear_all()?;
-            self.tap("BT")?;
+            if (LAMP_LIT..LAMP_BRIGHT).contains(&self.lamps[lamp("SEQ")]) { self.tap("SEQ")?; self.pass(SLOWEST_BAR_MS)?; }
         }
         self.tap("FX")?;
         for name in ["FB", "KB"] { if self.lamps[lamp(name)] >= LAMP_BRIGHT { self.tap(name)?; } }
