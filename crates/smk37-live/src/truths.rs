@@ -535,6 +535,14 @@ impl<'a> Stage<'a> {
         let clocks = std::mem::take(&mut self.clocks);
         let round = (BEAT_MS * BEATS_OF_THE_LOOP * 1000) as f64 * FRAMES_A_MICROSECOND;
         let (length, alike) = best_lag(&sound, round as usize, LAG_REACH);
+        if std::env::var("SMK37_ONLY").is_ok() {
+            let most = sound.iter().fold(0f32, |m, v| m.max(v.abs()));
+            let mean = sound.iter().sum::<f32>() / sound.len() as f32;
+            let rms = (sound.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / sound.len() as f32).sqrt();
+            eprintln!("LAB way {} idle {} most {most} mean {mean} rms {rms} length {length} alike {alike} clocks {}", self.rules.way, self.idle, clocks.len());
+            for part in sound.chunks(2205).map(|c| c.iter().fold(0f32, |m, v| m.max(v.abs())) as u32).collect::<Vec<_>>().chunks(40) { eprintln!("LAB each 50 ms {part:?}"); }
+            for around in [44_100usize, 66_150, 85_600, 86_100, 87_000, 88_200, 89_000, 90_000, 176_400, 529_200] { let (l, a) = best_lag(&sound, around, 0); let (m, b) = best_lag(&sound, around, 1000); eprintln!("LAB lag {l} alike {a}; near it {m} {b}"); }
+        }
         if alike < ALIKE_ABOVE { self.count("loops too soft or too changed to be measured"); return Ok(()); }
         let (last, _) = best_lag(&sound, ROUNDS * length, LAG_REACH);
         let exactly = last as f64 / ROUNDS as f64;

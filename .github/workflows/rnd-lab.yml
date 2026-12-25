@@ -4,14 +4,12 @@ on:
     branches: ['finish/rnd-lab*']
 permissions: {contents: read, actions: read}
 concurrency: {group: 'rnd-lab-${{ github.ref }}', cancel-in-progress: false}
-env: {GH_TOKEN: '${{ github.token }}'}
+env: {GH_TOKEN: '${{ github.token }}', SMK37_ONLY: place}
+defaults: {run: {shell: bash}}
 jobs:
   lab:
     runs-on: ubuntu-24.04
-    timeout-minutes: 80
-    strategy:
-      fail-fast: false
-      matrix: {one: [hangs, back]}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -23,6 +21,12 @@ jobs:
             target
           key: random-none
           restore-keys: random-${{ hashFiles('Cargo.lock') }}-
-      - run: cargo build --release --locked -p smk37-live && pip3 install --break-system-packages -q numpy
-      - run: gh run download 51722418140 --repo AnEntrypoint/SMK-420 -n firmware -D "$RUNNER_TEMP/firmware"
-      - run: MAP=smk420/instrument/cases/map.tsv python3 lab/ddmin.py target/release/smk37 "$RUNNER_TEMP/firmware" S 63358600004 ${{ matrix.one }} 60
+      - run: cargo build --release --locked -p smk37-live
+      - run: gh run download 51758108137 --repo AnEntrypoint/SMK-420 -n firmware -D "$RUNNER_TEMP/firmware"
+      - run: |
+          one() { echo "== $*"; timeout 900 target/release/smk37 "$RUNNER_TEMP/firmware" random --map smk420/instrument/cases/map.tsv --out "$RUNNER_TEMP/o$RANDOM" "$@" 2>&1 | grep -v "^       " | tail -60 || true; }
+          one --setup A --steps lab/3a.steps > "$RUNNER_TEMP/1" &
+          one --setup A --seed 83872400011 --seconds 60 > "$RUNNER_TEMP/2" &
+          one --setup S --seed 83872400012 --seconds 60 > "$RUNNER_TEMP/3" &
+          one --setup A --seed 83872400003 --seconds 60 > "$RUNNER_TEMP/4" &
+          wait; cat "$RUNNER_TEMP"/[1-4]
