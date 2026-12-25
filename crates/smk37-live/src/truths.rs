@@ -45,6 +45,9 @@ const PAGE_OPENS_AFTER_MS: u64 = 900;
 const PAGE_STAYS_MS: u64 = 10_000;
 const WRITING_LASTS_MS: u64 = 3000;
 const LONGEST_TAIL_MS: u64 = 30_000;
+const TAIL_FELT_MS: u64 = 5000;
+const TAIL_FALLS_MS: u64 = 20_000;
+const TAIL_FALLS_TO: f32 = 0.85;
 const QUIET_MS: u64 = 400;
 const NOISE_FLOOR: u32 = 30;
 const LONG_ENOUGH_TO_HOLD_MS: u64 = 450;
@@ -489,6 +492,12 @@ impl<'a> Stage<'a> {
         self.end_takes()?;
         self.end_what_is_latched()?;
         self.clear_all()?;
+        if self.rules.linked() {
+            self.tap("BT")?;
+            self.pass(DARK_OF_A_BLINK_MS)?;
+            self.clear_all()?;
+            self.tap("BT")?;
+        }
         self.tap("FX")?;
         for name in ["FB", "KB"] { if self.lamps[lamp(name)] >= LAMP_BRIGHT { self.tap(name)?; } }
         let until = self.k.microseconds() / 1000 + LONGEST_TAIL_MS;
@@ -496,7 +505,8 @@ impl<'a> Stage<'a> {
         self.pass(QUIET_MS + 100)?;
         while self.loudest_lately() > quiet && self.k.microseconds() / 1000 < until { self.pass(100)?; }
         let left = self.loudest_lately();
-        if left > quiet {
+        if left > quiet && self.falls()? { self.count("ends in a tail longer than half a minute"); }
+        else if left > quiet {
             let lit: Vec<&str> = BUTTONS.iter().filter(|b| self.lamps[b.1 as usize] >= LAMP_LIT).map(|b| b.0).collect();
             self.wrong("hangs", format!("{} s after all was let go and cleared it still sounds, {left} loud; lit are {}", LONGEST_TAIL_MS / 1000, lit.join(" ")));
             if self.only.is_none() {
@@ -508,6 +518,18 @@ impl<'a> Stage<'a> {
         let on: Vec<String> = self.notes.sounding.keys().map(|(port, channel, note)| format!("note {note} on channel {} of {port}", channel + 1)).collect();
         if on.is_empty() { self.count("ends with every note off"); } else { self.wrong("notes", format!("never ended: {}", on.join(", "))); }
         Ok(())
+    }
+
+    fn loudest_in(&mut self, for_ms: u64) -> Result<u32, String> {
+        let mut most = 0;
+        for _ in 0..for_ms / QUIET_MS { self.pass(QUIET_MS)?; most = most.max(self.loudest_lately()); }
+        Ok(most)
+    }
+
+    fn falls(&mut self) -> Result<bool, String> {
+        let first = self.loudest_in(TAIL_FELT_MS)?;
+        self.pass(TAIL_FALLS_MS - TAIL_FELT_MS)?;
+        Ok((self.loudest_in(TAIL_FELT_MS)? as f32) < first as f32 * TAIL_FALLS_TO)
     }
 
     fn loop_in_its_place(&mut self) -> Result<(), String> {
