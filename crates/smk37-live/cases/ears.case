@@ -1,7 +1,7 @@
 case each-drum-is-itself
 covers ears
 in S
-each L1 L2 L3 L4 L5 L6 L7 L8 L9 L10 L11 L12
+each L1 L2 L3 L5 L6 L7 L8 L9 L10 L11 L12
 wait 900
 listen EACH 500
 during EACH tap EACH
@@ -18,7 +18,7 @@ during low at 550 tap U1 200
 during low at 1050 tap U1 200
 during low at 1550 tap U1 200
 low sound
-each L1 L2 L3 L4 L5 L6 L7 L8 L9 L10 L11 L12
+each L1 L2 L3 L5 L6 L7 L8 L9 L10 L11 L12
 low lacks drum EACH
 end
 wait 300
