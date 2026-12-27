@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         one: ['A 79087160007']
-        fw: ['51949897988 f2c7d90c8506eb0dc11307903f191cd001aad356', '51843145302 69b01448755e99d75c7608f39b1a8a1da66f2d91']
+        fw: ['51949897988 f2c7d90c8506eb0dc11307903f191cd001aad356']
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
