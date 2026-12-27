@@ -514,12 +514,15 @@ impl<'a> Stage<'a> {
     fn end_what_is_latched(&mut self) -> Result<(), String> {
         self.pass(DARK_OF_A_BLINK_MS)?;
         if self.brightest("REP") >= LAMP_LIT { self.tap("REP")?; }
+        let far = self.rules.linked() && self.brightest("BT") >= LAMP_BRIGHT;
+        if far { self.tap("BT")?; self.pass(DARK_OF_A_BLINK_MS)?; }
         for _ in 0..SOUNDS_WITH_KEYS {
             if self.brightest("ARP") >= LAMP_BRIGHT { self.tap("ARP")?; self.pass(DARK_OF_A_BLINK_MS)?; }
             if self.brightest("ARP") < LAMP_LIT { break; }
             self.tap("PATCH")?;
             self.pass(DARK_OF_A_BLINK_MS)?;
         }
+        if far { self.tap("BT")?; self.pass(DARK_OF_A_BLINK_MS)?; }
         Ok(())
     }
 
