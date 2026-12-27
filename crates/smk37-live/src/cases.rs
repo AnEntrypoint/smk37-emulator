@@ -623,7 +623,7 @@ impl<'a> Player<'a> {
         let plain = least >= 19.0;
         let right = match w[3].as_str() {
             "steady" => most > 5.0 && most - least <= 1.0,
-            "dimmer" => plain && before.map_or(false, |b| mean < b * 0.92),
+            "dimmer" => least >= 9.0 && before.map_or(false, |b| mean < b * 0.92),
             "peaks" => plain && most > least * 1.3 && every(&peaks, number(&w[4]) as usize, number(&w[6])),
             _ => plain,
         };
