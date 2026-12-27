@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        one: ['A 79087160007', 'K 79087100013', 'K 79087100017']
+        one: ['A 79087160007']
         fw: ['51949897988 f2c7d90c8506eb0dc11307903f191cd001aad356', '51843145302 69b01448755e99d75c7608f39b1a8a1da66f2d91']
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -36,6 +36,7 @@ jobs:
           gcc -m32 -std=gnu11 -O1 -w -static -o state_read lab/state_read.c -lm
           SMK37_BACK=1 target/release/smk37 "$RUNNER_TEMP/firmware" random --limit 5000 --glass "$PWD/glass_read" --map smk420/instrument/cases/map.tsv --out "$RUNNER_TEMP/o1" --setup $1 --seed $2 --seconds 60 2>&1 | grep -E "FAIL|right|rror|^LAB" | sed 's/SHOT.*//' || true
           d=$(dirname "$(find "$RUNNER_TEMP/o1" -name "state-hangs-instrument.bin" | head -1)")
+          ./state_read "$d/state-hangs"; ./state_read "$d/state-6"
           if [ -f "$d/state-0-instrument.bin" ]; then for n in 0 1 2 3 4 5 6; do ./state_read "$d/state-$n" "$n" -; done; fi
           for f in $(find "$RUNNER_TEMP/o1" -name "state-stays-instrument.bin"); do ./state_read "${f%-instrument.bin}" "$(dirname "$f")/state-back"; done
           for f in $(find "$RUNNER_TEMP/o1" -name "state-late-instrument.bin"); do ./state_read "${f%-instrument.bin}" late -; ./state_read "${f%-instrument.bin}"; done
